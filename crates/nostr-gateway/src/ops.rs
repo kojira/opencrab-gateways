@@ -273,20 +273,30 @@ impl NostrInvokeHandler {
             let verified = attachments::verify_all(self.attachment_outbox_root.as_deref(), files)
                 .await
                 .map_err(|_| InvokeOutcome::Rejected)?;
-            let client = self
-                .upload_policy
-                .client()
-                .map_err(|_| InvokeOutcome::Rejected)?;
+            let client = self.upload_policy.client().map_err(|error| {
+                tracing::warn!(call_id, error = %crate::post::log_text(&error.to_string()), post_attempted = false, outcome = "rejected", "attachment http client");
+                InvokeOutcome::Rejected
+            })?;
             let mut urls = Vec::new();
             for (index, file) in verified.into_iter().enumerate() {
                 let hash = file.sha256.clone();
                 let prepared =
-                    share_yabu::prepare(&self.upload_policy, &keys, file).map_err(|_| {
-                        if urls.is_empty() {
+                    share_yabu::prepare(&self.upload_policy, &keys, file).map_err(|error| {
+                        let outcome = if urls.is_empty() {
                             InvokeOutcome::Rejected
                         } else {
                             InvokeOutcome::Indeterminate
-                        }
+                        };
+                        tracing::warn!(
+                            call_id,
+                            index,
+                            hash,
+                            error,
+                            post_attempted = false,
+                            outcome = outcome_name(&outcome),
+                            "attachment prepare"
+                        );
+                        outcome
                     })?;
                 // The outer timeout interrupts active I/O; this check also fences
                 // a ready next stage when the deadline elapsed between polls.
@@ -314,11 +324,12 @@ impl NostrInvokeHandler {
                     }
                     Err(error) => {
                         let rejected =
-                            urls.is_empty() && matches!(error, share_yabu::UploadError::Refused);
+                            urls.is_empty() && matches!(error, share_yabu::UploadError::Refused(_));
                         tracing::warn!(
                             call_id,
                             index,
                             hash,
+                            error = %error,
                             post_attempted = false,
                             outcome = if rejected {
                                 "rejected"
@@ -370,6 +381,14 @@ fn str_field<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
 /// origin または 64hex pubkey を受ける。resolve 用に種別を判定する。
 fn is_hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn outcome_name(outcome: &InvokeOutcome) -> &'static str {
+    if matches!(outcome, InvokeOutcome::Rejected) {
+        "rejected"
+    } else {
+        "indeterminate"
+    }
 }
 
 fn run_to_outcome(run: Run) -> InvokeOutcome {
@@ -538,11 +557,7 @@ impl InvokeHandler for NostrInvokeHandler {
                     tracing::warn!(
                         call_id = correlation,
                         post_attempted = false,
-                        outcome = if matches!(outcome, InvokeOutcome::Rejected) {
-                            "rejected"
-                        } else {
-                            "indeterminate"
-                        },
+                        outcome = outcome_name(&outcome),
                         "attachment operation stopped"
                     );
                     return outcome;
@@ -557,15 +572,18 @@ impl InvokeHandler for NostrInvokeHandler {
         }
         // resolve は read（副作用なし）。他は relay/外部へ書く（二重投稿防止のため非ゼロ=Indeterminate）。
         let publishes = operation != "resolve";
-        let result = self.run(&argv, publishes).await;
         if uploaded {
+            let run = self.run_capturing(&argv, publishes).await;
+            let ok = matches!(run.outcome, Run::Ok(_));
             tracing::info!(call_id = %call_id.chars().take(128).collect::<String>(), post_attempted = true,
-                outcome = if matches!(result, Run::Ok(_)) { "ok" } else { "indeterminate" }, "attachment publication");
-            if !matches!(result, Run::Ok(_)) {
+                error = %if ok { String::new() } else { crate::post::log_text(&run.stderr) },
+                outcome = if ok { "ok" } else { "indeterminate" }, "attachment publication");
+            if !ok {
                 return InvokeOutcome::Indeterminate;
             }
+            return run_to_outcome(run.outcome);
         }
-        run_to_outcome(result)
+        run_to_outcome(self.run(&argv, publishes).await)
     }
 }
 

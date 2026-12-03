@@ -102,7 +102,7 @@ impl NostrInvokeHandler {
     }
 
     /// [`Self::run`] と同じ実行だが、失敗時にも nostaro の出力を残す（何が起きたかを返せるように）。
-    async fn run_capturing(&self, argv: &[String], publishes: bool) -> BatchRun {
+    pub(super) async fn run_capturing(&self, argv: &[String], publishes: bool) -> BatchRun {
         let mut cmd = self.command(argv);
         let (outcome, stderr) = match tokio::time::timeout(OP_TIMEOUT, cmd.output()).await {
             Ok(Ok(out)) => {
@@ -136,9 +136,9 @@ impl NostrInvokeHandler {
 }
 
 /// 一括操作の実行結果。三結果に加えて nostaro の stderr を保持する（失敗の理由をログに残す）。
-struct BatchRun {
-    outcome: Run,
-    stderr: String,
+pub(super) struct BatchRun {
+    pub(super) outcome: Run,
+    pub(super) stderr: String,
 }
 
 /// 一括操作の結果 JSON。公開は 1 回なので、対象ごとの status ではなく呼び出し全体の

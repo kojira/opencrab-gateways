@@ -8,10 +8,13 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::attachments::VerifiedFile;
+use crate::post::log_text;
 
 // Explicit no_transform is a multipart field, not a Blossom PUT option.
 const ENDPOINT: &str = "https://share.yabu.me/api/v2/media";
 const RESPONSE_LIMIT: usize = 64 * 1024;
+const ERROR_BODY_LIMIT: usize = 4 * 1024;
+const ERROR_BODY_WAIT: Duration = Duration::from_secs(2);
 
 pub(crate) struct UploadPolicy {
     endpoint: String,
@@ -34,7 +37,7 @@ impl Default for UploadPolicy {
 }
 
 impl UploadPolicy {
-    pub fn client(&self) -> Result<Client, ()> {
+    pub fn client(&self) -> Result<Client, reqwest::Error> {
         let mut builder = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -42,7 +45,7 @@ impl UploadPolicy {
         if self.skip_system_proxy {
             builder = builder.no_proxy();
         }
-        builder.build().map_err(|_| ())
+        builder.build()
     }
 
     #[cfg(test)]
@@ -67,10 +70,74 @@ impl UploadPolicy {
     }
 }
 
+/// Why an upload stopped. `Display` carries the cause for the gateway log: the HTTP status
+/// and response text, the transport error chain, or the descriptor/download mismatch. It never
+/// contains the Authorization header, the signed NIP-98 event or a key.
 #[derive(Debug)]
 pub(crate) enum UploadError {
-    Refused,
-    Uncertain,
+    /// The service definitively refused the file.
+    Refused(String),
+    /// Whether the file was stored is unknown.
+    Uncertain(String),
+}
+
+impl std::fmt::Display for UploadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(cause) => write!(f, "Refused: {cause}"),
+            Self::Uncertain(cause) => write!(f, "Uncertain: {cause}"),
+        }
+    }
+}
+
+fn uncertain(cause: impl Into<String>) -> UploadError {
+    UploadError::Uncertain(cause.into())
+}
+
+/// reqwest's `Display` omits the underlying cause, so add the kind and the source chain.
+fn transport(stage: &str, error: &reqwest::Error) -> UploadError {
+    let kind = if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connect"
+    } else if error.is_body() {
+        "body"
+    } else if error.is_request() {
+        "request"
+    } else {
+        "other"
+    };
+    let mut message = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    uncertain(format!("{stage} {kind} error: {}", log_text(&message)))
+}
+
+/// Bounded, log-only read of an error response. The outcome is already decided by the status.
+async fn response_text(mut response: reqwest::Response, authorization: &str) -> String {
+    let mut body = Vec::new();
+    let read = async {
+        while body.len() < ERROR_BODY_LIMIT {
+            match response.chunk().await {
+                Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                _ => break,
+            }
+        }
+    };
+    let _ = tokio::time::timeout(ERROR_BODY_WAIT, read).await;
+    let text = String::from_utf8_lossy(&body);
+    // Never log our own NIP-98 token, even if a server echoes the request.
+    let token = authorization.trim_start_matches("Nostr ");
+    let text = log_text(&text.replace(token, "<redacted>"));
+    if text.is_empty() {
+        "(empty body)".into()
+    } else {
+        text
+    }
 }
 
 pub(crate) struct PreparedUpload {
@@ -86,7 +153,7 @@ pub(crate) fn prepare(
     policy: &UploadPolicy,
     keys: &Keys,
     file: VerifiedFile,
-) -> Result<PreparedUpload, ()> {
+) -> Result<PreparedUpload, String> {
     let size = file.bytes.len() as u64;
     let boundary = format!("oc-{}", file.sha256);
     let mut body = format!(
@@ -97,15 +164,15 @@ pub(crate) fn prepare(
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     let payload_hash = format!("{:x}", Sha256::digest(&body));
     let tags = vec![
-        Tag::parse(["u", &policy.endpoint]).map_err(|_| ())?,
-        Tag::parse(["method", "POST"]).map_err(|_| ())?,
-        Tag::parse(["payload", &payload_hash]).map_err(|_| ())?,
+        Tag::parse(["u", &policy.endpoint]).map_err(|e| format!("NIP-98 u tag: {e}"))?,
+        Tag::parse(["method", "POST"]).map_err(|e| format!("NIP-98 method tag: {e}"))?,
+        Tag::parse(["payload", &payload_hash]).map_err(|e| format!("NIP-98 payload tag: {e}"))?,
     ];
     let event = EventBuilder::new(Kind::Custom(27235), "")
         .custom_created_at(Timestamp::now())
         .tags(tags)
         .sign_with_keys(keys)
-        .map_err(|_| ())?;
+        .map_err(|e| format!("NIP-98 signing: {e}"))?;
     Ok(PreparedUpload {
         body,
         content_type: format!("multipart/form-data; boundary={boundary}"),
@@ -120,24 +187,37 @@ pub(crate) async fn upload(
     client: &Client,
     prepared: PreparedUpload,
 ) -> Result<String, UploadError> {
+    let authorization = prepared.authorization;
     let mut response = client
         .post(&policy.endpoint)
-        .header(header::AUTHORIZATION, prepared.authorization)
+        .header(header::AUTHORIZATION, authorization.as_str())
         .header(header::CONTENT_TYPE, prepared.content_type)
         .header(header::CONTENT_LENGTH, prepared.body.len())
         .body(prepared.body)
         .send()
         .await
-        .map_err(|_| UploadError::Uncertain)?;
-    match response.status().as_u16() {
-        200..=202 => {}
-        401 | 402 | 403 | 413 | 415 | 429 => return Err(UploadError::Refused),
-        _ => return Err(UploadError::Uncertain),
+        .map_err(|e| transport("upload", &e))?;
+    let status = response.status().as_u16();
+    if !(200..=202).contains(&status) {
+        let cause = format!(
+            "upload HTTP {status}: {}",
+            response_text(response, &authorization).await
+        );
+        return Err(match status {
+            401 | 402 | 403 | 413 | 415 | 429 => UploadError::Refused(cause),
+            _ => uncertain(cause),
+        });
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| UploadError::Uncertain)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| transport("upload response", &e))?
+    {
         if chunk.len() > RESPONSE_LIMIT - body.len() {
-            return Err(UploadError::Uncertain);
+            return Err(uncertain(format!(
+                "upload HTTP {status}: response exceeds {RESPONSE_LIMIT} bytes"
+            )));
         }
         body.extend_from_slice(&chunk);
     }
@@ -151,10 +231,18 @@ pub(crate) async fn upload(
         processing_url: String,
         nip94_event: Nip94,
     }
-    let descriptor: Descriptor =
-        serde_json::from_slice(&body).map_err(|_| UploadError::Uncertain)?;
+    let descriptor: Descriptor = serde_json::from_slice(&body).map_err(|e| {
+        uncertain(format!(
+            "upload HTTP {status}: not a descriptor ({e}): {}",
+            log_text(&String::from_utf8_lossy(&body))
+        ))
+    })?;
     if descriptor.status != "success" || !descriptor.processing_url.is_empty() {
-        return Err(UploadError::Uncertain);
+        return Err(uncertain(format!(
+            "descriptor status={} processing_url={}",
+            log_text(&descriptor.status),
+            log_text(&descriptor.processing_url)
+        )));
     }
     let tag = |name: &str| -> Result<&str, UploadError> {
         let mut matching = descriptor
@@ -165,21 +253,43 @@ pub(crate) async fn upload(
         let value = matching
             .next()
             .and_then(|t| t.get(1))
-            .ok_or(UploadError::Uncertain)?;
+            .ok_or_else(|| uncertain(format!("descriptor tag {name} missing")))?;
         if matching.next().is_some() {
-            return Err(UploadError::Uncertain);
+            return Err(uncertain(format!("descriptor tag {name} duplicated")));
         }
         Ok(value)
     };
-    if tag("x")? != prepared.sha256
-        || tag("ox")? != prepared.sha256
-        || tag("size")?.parse::<u64>().ok() != Some(prepared.size)
-        || tag("no_transform")? != "true"
-    {
-        return Err(UploadError::Uncertain);
+    let mismatch = |name: &str, got: &str, want: &str| {
+        uncertain(format!(
+            "descriptor tag {name}={} expected {want}",
+            log_text(got)
+        ))
+    };
+    for (name, want) in [
+        ("x", prepared.sha256.as_str()),
+        ("ox", prepared.sha256.as_str()),
+    ] {
+        let got = tag(name)?;
+        if got != want {
+            return Err(mismatch(name, got, want));
+        }
+    }
+    let size = tag("size")?;
+    if size.parse::<u64>().ok() != Some(prepared.size) {
+        return Err(mismatch("size", size, &prepared.size.to_string()));
+    }
+    let no_transform = tag("no_transform")?;
+    if no_transform != "true" {
+        return Err(mismatch("no_transform", no_transform, "true"));
     }
     let returned_url = tag("url")?;
-    let url = url::Url::parse(returned_url).map_err(|_| UploadError::Uncertain)?;
+    let rejected_url = || {
+        uncertain(format!(
+            "descriptor url rejected: {}",
+            log_text(returned_url)
+        ))
+    };
+    let url = url::Url::parse(returned_url).map_err(|_| rejected_url())?;
     if !policy.accepts_scheme(&url)
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -193,7 +303,7 @@ pub(crate) async fn upload(
                 .is_none_or(|authority| authority.contains('@'))
         })
     {
-        return Err(UploadError::Uncertain);
+        return Err(rejected_url());
     }
     // A queued descriptor can describe original bytes while the URL serves a
     // conversion. Publish only after one bounded, unauthenticated GET verifies it.
@@ -201,29 +311,174 @@ pub(crate) async fn upload(
         .get(url)
         .send()
         .await
-        .map_err(|_| UploadError::Uncertain)?;
-    if download.status().as_u16() != 200
-        || download.content_length().is_some_and(|n| n > prepared.size)
-    {
-        return Err(UploadError::Uncertain);
+        .map_err(|e| transport("download", &e))?;
+    let download_status = download.status().as_u16();
+    if download_status != 200 {
+        return Err(uncertain(format!("download HTTP {download_status}")));
+    }
+    if let Some(length) = download.content_length().filter(|n| *n > prepared.size) {
+        return Err(uncertain(format!(
+            "download content-length {length} exceeds {} bytes",
+            prepared.size
+        )));
     }
     let mut received = 0u64;
     let mut digest = Sha256::new();
-    while let Some(chunk) = download.chunk().await.map_err(|_| UploadError::Uncertain)? {
+    while let Some(chunk) = download
+        .chunk()
+        .await
+        .map_err(|e| transport("download body", &e))?
+    {
         if chunk.len() as u64 > prepared.size - received {
-            return Err(UploadError::Uncertain);
+            return Err(uncertain(format!(
+                "download exceeds {} bytes",
+                prepared.size
+            )));
         }
         received += chunk.len() as u64;
         digest.update(&chunk);
     }
-    if received != prepared.size || format!("{:x}", digest.finalize()) != prepared.sha256 {
-        return Err(UploadError::Uncertain);
+    let digest = format!("{:x}", digest.finalize());
+    if received != prepared.size || digest != prepared.sha256 {
+        return Err(uncertain(format!(
+            "download got {received} bytes sha256 {digest}, expected {} bytes sha256 {}",
+            prepared.size, prepared.sha256
+        )));
     }
     Ok(returned_url.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn each_variant_formats_with_its_cause() {
+        assert_eq!(
+            UploadError::Refused("upload HTTP 413: file too large".into()).to_string(),
+            "Refused: upload HTTP 413: file too large"
+        );
+        assert_eq!(
+            UploadError::Uncertain("upload HTTP 502: bad gateway".into()).to_string(),
+            "Uncertain: upload HTTP 502: bad gateway"
+        );
+    }
+
+    /// Answers one request with `status` and `body`, after reading the request head and body.
+    async fn reply_once(status: u16, body: String) -> UploadPolicy {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/upload", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(socket.read_u8().await.unwrap());
+            }
+            let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+            let length: usize = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let mut request = vec![0; length];
+            socket.read_exact(&mut request).await.unwrap();
+            let reply = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        });
+        UploadPolicy::local(endpoint, Duration::from_secs(5), Duration::from_secs(5))
+    }
+
+    fn prepared(policy: &UploadPolicy) -> PreparedUpload {
+        let bytes = b"hello".to_vec();
+        let file = VerifiedFile {
+            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            bytes,
+            media_type: "text/plain".into(),
+        };
+        prepare(policy, &Keys::generate(), file).unwrap()
+    }
+
+    #[tokio::test]
+    async fn refused_and_uncertain_carry_status_and_server_text() {
+        for (status, refused) in [(413, true), (503, false)] {
+            let policy = reply_once(status, format!("server says {}", "x".repeat(400))).await;
+            let prepared = prepared(&policy);
+            let token = prepared.authorization.clone();
+            let error = upload(&policy, &policy.client().unwrap(), prepared)
+                .await
+                .unwrap_err();
+            assert_eq!(matches!(error, UploadError::Refused(_)), refused);
+            let text = error.to_string();
+            assert!(
+                text.contains(&format!("upload HTTP {status}: server says xxx")),
+                "{text}"
+            );
+            assert!(
+                text.chars().count() < 360,
+                "server text is truncated: {text}"
+            );
+            assert!(!text.contains(token.trim_start_matches("Nostr ")));
+        }
+    }
+
+    #[tokio::test]
+    async fn server_echoing_the_nip98_token_is_redacted() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/upload", listener.local_addr().unwrap());
+        let policy = UploadPolicy::local(endpoint, Duration::from_secs(5), Duration::from_secs(5));
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(socket.read_u8().await.unwrap());
+            }
+            let head = String::from_utf8(head).unwrap();
+            let token = head
+                .lines()
+                .find_map(|l| l.strip_prefix("authorization: Nostr "))
+                .unwrap()
+                .to_owned();
+            let body = format!("bad auth {token}");
+            let reply = format!(
+                "HTTP/1.1 401 Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        });
+        let prepared = prepared(&policy);
+        let error = upload(&policy, &policy.client().unwrap(), prepared)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Refused: upload HTTP 401: bad auth <redacted>"
+        );
+    }
+
+    #[tokio::test]
+    async fn transport_failure_carries_kind_and_message() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/upload", listener.local_addr().unwrap());
+        drop(listener);
+        let policy = UploadPolicy::local(endpoint, Duration::from_secs(5), Duration::from_secs(5));
+        let prepared = prepared(&policy);
+        let error = upload(&policy, &policy.client().unwrap(), prepared)
+            .await
+            .unwrap_err();
+        let text = error.to_string();
+        assert!(
+            text.starts_with("Uncertain: upload connect error: "),
+            "{text}"
+        );
+        assert!(text.to_ascii_lowercase().contains("refused"), "{text}");
+    }
+
     #[test]
     fn default_policy_uses_versioned_media_endpoint() {
         assert_eq!(

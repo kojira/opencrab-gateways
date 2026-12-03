@@ -168,6 +168,23 @@ pub(crate) fn redact_secrets(s: &str) -> String {
     out
 }
 
+const LOG_TEXT_LIMIT: usize = 300;
+
+/// External text (server responses, transport errors, nostaro stderr) for one log field:
+/// `nsec1…` redacted, control characters flattened, at most 300 chars.
+pub(crate) fn log_text(text: &str) -> String {
+    let redacted = redact_secrets(text.trim());
+    let mut out: String = redacted
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(LOG_TEXT_LIMIT)
+        .collect();
+    if redacted.chars().count() > LOG_TEXT_LIMIT {
+        out.push('…');
+    }
+    out
+}
+
 fn build_post_command(bin: &Path, argv: &[String], secret: Option<&str>) -> Command {
     let mut cmd = Command::new(bin);
     cmd.args(argv)

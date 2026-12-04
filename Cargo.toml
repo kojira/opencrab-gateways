@@ -48,13 +48,13 @@ opencrab-discord-gateway = { path = "crates/discord-gateway" }
 
 # core（kojira/opencrab）。gateway が試験済みの core はこの rev 1 つだけ。
 # 本番では core の commit がこの rev と一致する組み合わせだけを配備する。
-opencrab-gate-client = { git = "https://github.com/kojira/opencrab", rev = "23e3e35aca56373b23ec30e5a6a395a9763c6f57" }
-opencrab-db = { git = "https://github.com/kojira/opencrab", rev = "23e3e35aca56373b23ec30e5a6a395a9763c6f57" }
-opencrab-extgate = { git = "https://github.com/kojira/opencrab", rev = "23e3e35aca56373b23ec30e5a6a395a9763c6f57", default-features = false }
-opencrab-server = { git = "https://github.com/kojira/opencrab", rev = "23e3e35aca56373b23ec30e5a6a395a9763c6f57" }
-opencrab-llm = { git = "https://github.com/kojira/opencrab", rev = "23e3e35aca56373b23ec30e5a6a395a9763c6f57" }
-opencrab-actions = { git = "https://github.com/kojira/opencrab", rev = "23e3e35aca56373b23ec30e5a6a395a9763c6f57" }
-opencrab-gateway = { git = "https://github.com/kojira/opencrab", rev = "23e3e35aca56373b23ec30e5a6a395a9763c6f57" }
+opencrab-gate-client = { git = "https://github.com/kojira/opencrab", rev = "eaf9b95162d08b3890122595d0f1331aa704f562" }
+opencrab-db = { git = "https://github.com/kojira/opencrab", rev = "eaf9b95162d08b3890122595d0f1331aa704f562" }
+opencrab-extgate = { git = "https://github.com/kojira/opencrab", rev = "eaf9b95162d08b3890122595d0f1331aa704f562", default-features = false }
+opencrab-server = { git = "https://github.com/kojira/opencrab", rev = "eaf9b95162d08b3890122595d0f1331aa704f562" }
+opencrab-llm = { git = "https://github.com/kojira/opencrab", rev = "eaf9b95162d08b3890122595d0f1331aa704f562" }
+opencrab-actions = { git = "https://github.com/kojira/opencrab", rev = "eaf9b95162d08b3890122595d0f1331aa704f562" }
+opencrab-gateway = { git = "https://github.com/kojira/opencrab", rev = "eaf9b95162d08b3890122595d0f1331aa704f562" }
 
 [profile.dev]
 debug = 1

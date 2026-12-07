@@ -199,8 +199,6 @@ mod follow_run;
 mod read;
 mod watch_ops;
 
-pub use read::DEFAULT_SEARCH_RELAYS;
-
 /// nostaro 実行結果（三結果へ写す前段）。
 enum Run {
     Ok(String),
@@ -222,7 +220,8 @@ pub struct NostrInvokeHandler {
     upload_policy: crate::share_yabu::UploadPolicy,
     /// D-1092: この instance の watch 集合（未接続なら None＝watch 系 op は拒否）。
     watches: Option<Arc<crate::watch_store::WatchRegistry>>,
-    /// D-1118: search_notes が問い合わせる NIP-50 リレー。
+    /// D-1118: search_notes が問い合わせる NIP-50 リレー（instance config の `search_relays`）。
+    /// 空なら投稿用と同じ config のリレー。投稿用のリレーは NIP-50 に答えないことが多い。
     search_relays: Vec<String>,
 }
 
@@ -242,18 +241,13 @@ impl NostrInvokeHandler {
             self_pubkey: String::new(),
             upload_policy: crate::share_yabu::UploadPolicy::default(),
             watches: None,
-            search_relays: DEFAULT_SEARCH_RELAYS
-                .iter()
-                .map(|r| r.to_string())
-                .collect(),
+            search_relays: Vec::new(),
         }
     }
 
-    /// D-1118: search_notes のリレー。空なら既定（[`DEFAULT_SEARCH_RELAYS`]）のまま。
+    /// D-1118: search_notes のリレー（空なら config のリレー）。
     pub fn with_search_relays(mut self, relays: &[String]) -> Self {
-        if !relays.is_empty() {
-            self.search_relays = relays.to_vec();
-        }
+        self.search_relays = relays.to_vec();
         self
     }
 

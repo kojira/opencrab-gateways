@@ -25,10 +25,6 @@ pub(crate) const MAX_DEPTH: usize = 10;
 /// nostaro の 1 回の読みは relay ごとに最大 10 秒待つ。件数・名前・数の読みが続くので余裕を取る。
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// NIP-50 検索を受けるリレー（設定の `search_relays` が空のとき）。投稿用のリレーは検索に
-/// 答えないことが多い。
-pub const DEFAULT_SEARCH_RELAYS: &[&str] = &["wss://search.nos.today"];
-
 pub(crate) const READ_OPERATIONS: &[&str] = &[
     "read_author_notes",
     "read_thread",
@@ -103,7 +99,7 @@ pub(crate) fn read_declarations() -> Vec<Value> {
         ),
         decl(
             "search_notes",
-            format!("Nostr の投稿(kind:1)を全文検索する（NIP-50。検索に対応したリレーに問い合わせる）。query に検索語。{READ_SIZE}"),
+            format!("Nostr の投稿(kind:1)を全文検索する（NIP-50。結果は検索に対応したリレーからだけ返る）。query に検索語。{READ_SIZE}"),
             json!({"type": "object", "required": ["query"], "properties": {
                 "query": str_prop("検索語"), "limit": limit(), "cursor": cursor(),
             }}),

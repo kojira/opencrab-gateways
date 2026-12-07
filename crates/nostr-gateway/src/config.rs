@@ -38,7 +38,7 @@ pub struct InstanceConfig {
     pub delivery_mode: Option<String>,
     #[serde(default)]
     pub access: AccessConfig,
-    /// D-1118: search_notes が問い合わせる NIP-50 リレー。空なら gateway の既定。
+    /// D-1118: search_notes が問い合わせる NIP-50 リレー。空なら relays。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub search_relays: Vec<String>,
 }

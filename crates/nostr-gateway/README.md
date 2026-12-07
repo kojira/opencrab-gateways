@@ -31,7 +31,7 @@ nostr-gateway settings /path/to/daemon.json 0.0.0.0:8794
 
 ## placement
 
-`http_bind` は置かない。`core_socket` は絶対 path。`nostaro_bin` は nonempty。instance ごとに UDS 1 本。instance は `instance_id` / `agent_id` / `address`（core の session key）/ `config_b64`（gateway だけが読む設定。core には送らない）。canonical config は relays / filter / self_pubkey / `name` / watches / access と optional `delivery_mode` / `search_relays`（`search_notes` が問い合わせる NIP-50 リレー。空なら gateway の既定）。`name` は必須（空なら fail-loud）。秘密を含めない。
+`http_bind` は置かない。`core_socket` は絶対 path。`nostaro_bin` は nonempty。instance ごとに UDS 1 本。instance は `instance_id` / `agent_id` / `address`（core の session key）/ `config_b64`（gateway だけが読む設定。core には送らない）。canonical config は relays / filter / self_pubkey / `name` / watches / access と optional `delivery_mode` / `search_relays`（`search_notes` が問い合わせる NIP-50 リレー。空なら relays。投稿用のリレーは NIP-50 に答えないことが多いので、検索を使うなら検索対応のリレーを入れる）。`name` は必須（空なら fail-loud）。秘密を含めない。
 
 default(メンション)車線は常設。watch は追加車線。同じ `address` の binding 1 枚を共有する。
 メンション車線の nostaro argv は `--match=any` に加え、instance config の `name` を `--keyword`、`self_pubkey` を `--npub`（p タグ対象）として付ける。kind は 1 と 7。hex pubkey の keyword は付けない（本文 substring にならない）。`--no-mention-only` は付けない。条件ゼロの空網にはしない。この車線の said は `route=immediate`（束ね待ちしない）。`beyond_self` は false。

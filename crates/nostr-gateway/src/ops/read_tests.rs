@@ -243,6 +243,18 @@ async fn search_goes_to_the_search_relays() {
     let argv = recorded(&args);
     assert_eq!(&argv[4..7], ["search", "--relay", "wss://search.example"]);
     assert_eq!(&argv[argv.len() - 2..], ["--", "ねこ"]);
+
+    // 設定が無ければ --relay を付けない（config のリレーで探す）。
+    let handler = NostrInvokeHandler::new(
+        dir.path().join("fake-nostaro"),
+        dir.path().join("cfg.toml"),
+        None,
+        false,
+    );
+    handler
+        .handle("c1", "b1", "search_notes", &json!({"query": "ねこ"}))
+        .await;
+    assert!(!recorded(&args).iter().any(|a| a == "--relay"));
 }
 
 #[tokio::test]

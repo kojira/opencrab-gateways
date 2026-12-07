@@ -13,6 +13,8 @@ pub mod harness;
 pub mod map;
 pub mod ops;
 pub mod post;
+mod read_render;
+mod refs;
 pub mod run;
 pub mod run_env;
 pub mod secret;

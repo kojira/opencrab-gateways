@@ -31,7 +31,7 @@ nostr-gateway settings /path/to/daemon.json 0.0.0.0:8794
 
 ## placement
 
-`http_bind` は置かない。`core_socket` は絶対 path。`nostaro_bin` は nonempty。instance ごとに UDS 1 本。instance は `instance_id` / `agent_id` / `address`（core の session key）/ `config_b64`（gateway だけが読む設定。core には送らない）。canonical config は relays / filter / self_pubkey / `name` / watches / access と optional `delivery_mode`。`name` は必須（空なら fail-loud）。秘密を含めない。
+`http_bind` は置かない。`core_socket` は絶対 path。`nostaro_bin` は nonempty。instance ごとに UDS 1 本。instance は `instance_id` / `agent_id` / `address`（core の session key）/ `config_b64`（gateway だけが読む設定。core には送らない）。canonical config は relays / filter / self_pubkey / `name` / watches / access と optional `delivery_mode` / `search_relays`（`search_notes` が問い合わせる NIP-50 リレー。空なら relays。投稿用のリレーは NIP-50 に答えないことが多いので、検索を使うなら検索対応のリレーを入れる）。`name` は必須（空なら fail-loud）。秘密を含めない。
 
 default(メンション)車線は常設。watch は追加車線。同じ `address` の binding 1 枚を共有する。
 メンション車線の nostaro argv は `--match=any` に加え、instance config の `name` を `--keyword`、`self_pubkey` を `--npub`（p タグ対象）として付ける。kind は 1 と 7。hex pubkey の keyword は付けない（本文 substring にならない）。`--no-mention-only` は付けない。条件ゼロの空網にはしない。この車線の said は `route=immediate`（束ね待ちしない）。`beyond_self` は false。
@@ -48,6 +48,16 @@ watch の有効フィルタは `filter_json`。アンカー `beyond_self` は wa
 - 変更は保存と同時に watch 車線だけを作り直して即時に効く（say consumer とフォロー反映は止めない）。ファイルが外から書き換えられた場合（設定画面・手編集）は 2 秒ごとの再読込で反映する。
 - 設定画面: 下の「設定画面（D-1097）」の watch 欄。検証は能力と同じ。
 - 間隔は実行中に変わりうるので、車線をまたぐ dedup の TTL は許される最大間隔（86400 秒）の 2 倍＋余裕で取る。
+
+### 読む能力（D-1118）
+
+`resolve` / `read_author_notes` / `read_timeline` / `read_thread` / `search_notes`。すべて `dispatch=inline`・`effect=read_only` で、結果は同じターンで返る。
+
+- 参照の解釈は `refs.rs` の 1 か所。会話の短縮参照（core が origin / hex へ解決）に加え、`note1` / `nevent1` / `npub` / `nprofile`、その `nostr:` URI、64 桁 hex を受ける。`reply` / `reaction` / `repost` の `event`、`say` の `user` も同じ解釈で、read_* が返す `note1…` をそのまま渡せる。
+- nostaro を `--out <tmp> --out-format json` で起こし（`timeline --author` / `timeline --follows-only` / `search --relay` / `get --with-refs` / `get --ancestors --replies` / `profile show`、件数・名前は `--with-counts` / `--with-names`）、JSON を `read_render.rs` で短い本文にする: 作者（表示名と npub）・時刻(UTC)・返信/リポスト/リアクション数・本文（一覧は 150 書記素で切る。resolve と read_thread は全文）・画像 URL・`note1…`。
+- 既定 limit 8・最大 100。`next_cursor` は満杯のページの最も古い `created_at - 1`（nostaro の `--until`）。満杯でなければ空。
+- `resolve` は投稿なら返信先・スレッドの最初・引用（`q` タグと本文の `nostr:note…` / `nostr:nevent…`）を id 付きで返し、ユーザーなら kind:0 の各項目を返す。64 桁 hex は投稿を先に探し、無ければ pubkey として読む。
+- 失敗（nostaro の非ゼロ・timeout・見つからない）は副作用が無いので `Rejected`。
 
 ## 写像
 

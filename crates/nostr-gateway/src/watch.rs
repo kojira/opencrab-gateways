@@ -276,6 +276,7 @@ mod tests {
             watches: vec![],
             delivery_mode: None,
             access: crate::config::AccessConfig::default(),
+            search_relays: vec![],
         };
         let args = plan_mention_lane_args(&cfg.relays, &cfg);
         assert_eq!(args[0], "watch");
@@ -314,6 +315,7 @@ mod tests {
             watches: vec![],
             delivery_mode: None,
             access: crate::config::AccessConfig::default(),
+            search_relays: vec![],
         };
         let args = plan_mention_lane_args(&cfg.relays, &cfg);
         assert!(

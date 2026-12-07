@@ -234,7 +234,7 @@ fn e_tag_is_self(event: &WatchEvent, self_pubkey: &str) -> bool {
     })
 }
 
-fn image_urls(event: &WatchEvent) -> Vec<String> {
+pub(crate) fn image_urls(event: &WatchEvent) -> Vec<String> {
     let mut urls = extract_image_urls(&event.content);
     for tag in &event.tags {
         if tag.first().is_some_and(|name| name == "imeta") {

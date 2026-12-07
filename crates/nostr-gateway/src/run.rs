@@ -82,7 +82,7 @@ pub fn spawn_instance(
         )
     })?;
     // DI 能力宣言（§9.2）と invoke handler を hello に載せて接続する。invoke は nostaro CLI 実行へ
-    // 写す（reply/reaction/repost/follow/unfollow/kind0/upload/resolve）。秘密鍵は env 注入のみ。
+    // 写す（reply/reaction/repost/follow/unfollow/kind0/upload と読む op）。秘密鍵は env 注入のみ。
     // Nostr は単一契約: 本文だけなら通常配送し、指定投稿への操作が必要な時だけ tool を使う。
     let (operations, runtime_capabilities) = runtime_contract(
         attachment_outbox_root
@@ -103,7 +103,8 @@ pub fn spawn_instance(
             overrides.dry_run,
         )
         .with_attachments(attachment_outbox_root, cfg.self_pubkey.clone())
-        .with_watches(watches.clone()),
+        .with_watches(watches.clone())
+        .with_search_relays(&cfg.search_relays),
     );
     // D-1091: この binding のターンで `execute_shell` が起動する子へ渡す環境を宣言する。
     // relays-only config は instance ごとのパス。鍵は「このプロセスがこの instance だけを持つ」

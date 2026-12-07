@@ -38,6 +38,9 @@ pub struct InstanceConfig {
     pub delivery_mode: Option<String>,
     #[serde(default)]
     pub access: AccessConfig,
+    /// D-1118: search_notes が問い合わせる NIP-50 リレー。空なら gateway の既定。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub search_relays: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -310,6 +313,7 @@ mod tests {
                 owner: vec!["bb".repeat(32)],
                 ..AccessConfig::default()
             },
+            search_relays: vec![],
         }
     }
 

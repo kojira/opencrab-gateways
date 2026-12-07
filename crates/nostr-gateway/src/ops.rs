@@ -1,9 +1,10 @@
 //! Nostr gateway の DI 能力宣言と invoke handler。
 //!
-//! hello に載せる能力宣言（reply/reaction/repost/say/follow/unfollow/kind0/upload/resolve）と、core からの
-//! invoke を nostaro CLI 実行へ写す handler。短縮参照(uN/eN/cN)は core が解決済みで payload に入る:
-//! `event` は発端 origin（`nostr:event:v1:...`）、`user`/`ref` は pubkey か origin。gateway は origin から
-//! event_id を導いて nostaro を叩く（層分離・§9.3）。秘密鍵は env(`NOSTARO_SECRET_KEY`) のみ。
+//! hello に載せる能力宣言（reply/reaction/repost/say/follow/unfollow/kind0/upload と、読む op
+//! resolve/read_author_notes/read_timeline/read_thread/search_notes）と、core からの invoke を nostaro
+//! CLI 実行へ写す handler。短縮参照(uN/eN/cN)は core が解決済みで payload に入る: `event` は発端
+//! origin（`nostr:event:v1:...`）、`user`/`ref` は pubkey か origin。note1 / nevent1 / npub / nprofile /
+//! hex も受ける（解釈は [`crate::refs`] の 1 か所）。秘密鍵は env(`NOSTARO_SECRET_KEY`) のみ。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use serde_json::{json, Value};
 
 use opencrab_gate_client::{InvokeHandler, InvokeOutcome};
 
-use crate::post::event_id_from_origin;
+use crate::refs::{event_hex, user_hex};
 
 const OP_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -30,7 +31,6 @@ pub fn operation_declarations_with_files(enabled: bool) -> Value {
     let conv = |sub: &str, sharing: &str| json!({"sub_engine": sub, "sharing": sharing});
     let decl = |name: &str, desc: &str, input: Value, class: Value| {
         let utterance = matches!(name, "reaction" | "reply" | "repost" | "say");
-        let read_only = name == "resolve";
         json!({
             "name": name,
             "description": desc,
@@ -41,7 +41,7 @@ pub fn operation_declarations_with_files(enabled: bool) -> Value {
             "dispatch": if utterance { "utterance" } else { "background" },
             "sub_engine": class["sub_engine"],
             "sharing": class["sharing"],
-            "effect": if utterance { "utterance" } else if read_only { "read_only" } else { "state_change" },
+            "effect": if utterance { "utterance" } else { "state_change" },
         })
     };
     let str_prop = |desc: &str| json!({"type": "string", "description": desc});
@@ -57,7 +57,7 @@ pub fn operation_declarations_with_files(enabled: bool) -> Value {
             "description": "まとめて、または npub で指定する対象。各要素は 64桁hex か npub（nprofile 可）。会話の u番号は user に渡す。最大100件。"
         })
     };
-    // 配列は name の UTF-8 昇順（follow < kind0 < reaction < reply < repost < resolve < say < unfollow < upload）。
+    // 配列は最後に name の UTF-8 昇順へ並べ直す（読む op は ops/read.rs が宣言する）。
     let mut operations = json!([
         decl(
             "follow",
@@ -86,32 +86,26 @@ pub fn operation_declarations_with_files(enabled: bool) -> Value {
         ),
         decl(
             "reaction",
-            "イベントにリアクションする。event に会話の e番号、emoji に絵文字（省略可）。結果は返らない。この呼び出しだけではターンは終わらない。これで終えるなら、同じ応答の最後の行に NO_REPLY だけを書く。複数のリアクションは1回の応答でまとめて呼んでよく、分けて呼び直す必要はない。This call returns nothing. It does not end the turn by itself; to end the turn, write NO_REPLY alone on the final line of this same response. If you need N reactions, put N reaction calls in THIS response.",
+            "イベントにリアクションする。event に会話の e番号か note1…（read_* や resolve の結果に出る id）、emoji に絵文字（省略可）。結果は返らない。この呼び出しだけではターンは終わらない。これで終えるなら、同じ応答の最後の行に NO_REPLY だけを書く。複数のリアクションは1回の応答でまとめて呼んでよく、分けて呼び直す必要はない。This call returns nothing. It does not end the turn by itself; to end the turn, write NO_REPLY alone on the final line of this same response. If you need N reactions, put N reaction calls in THIS response.",
             json!({"type": "object", "required": ["event"], "properties": {
-                "event": ref_prop("対象イベントの短縮参照（例 e7）"),
+                "event": ref_prop("対象イベント（e番号、または note1… / nevent1… / 64桁hex）"),
                 "emoji": str_prop("リアクション絵文字（省略時は既定）")
             }}),
             conv("not_exposed", "conversation_bound"),
         ),
         decl(
             "reply",
-            "reply を呼ぶ応答では、地の文に何も書かない（最後の行の NO_REPLY だけは書いてよい）。地の文は別の発言として投稿されるので、返信が二重になる。イベントに返信する。event に会話の e番号、text に返信本文。返信の本文は text にだけ書く。結果は返らない。この呼び出しだけではターンは終わらない。これで終えるなら、同じ応答の最後の行に NO_REPLY だけを書く。複数の返信は1回の応答でまとめて呼んでよく、分けて呼び直す必要はない。In a response that calls reply, write no plain text except an optional final NO_REPLY line; plain text is posted as a separate message and would duplicate the reply. Put the reply body only in text. This call returns nothing. It does not end the turn by itself; to end the turn, write NO_REPLY alone on the final line of this same response. If you need N replies, put N reply calls in THIS response.",
+            "reply を呼ぶ応答では、地の文に何も書かない（最後の行の NO_REPLY だけは書いてよい）。地の文は別の発言として投稿されるので、返信が二重になる。イベントに返信する。event に会話の e番号か note1…（read_* や resolve の結果に出る id）、text に返信本文。返信の本文は text にだけ書く。結果は返らない。この呼び出しだけではターンは終わらない。これで終えるなら、同じ応答の最後の行に NO_REPLY だけを書く。複数の返信は1回の応答でまとめて呼んでよく、分けて呼び直す必要はない。In a response that calls reply, write no plain text except an optional final NO_REPLY line; plain text is posted as a separate message and would duplicate the reply. Put the reply body only in text. This call returns nothing. It does not end the turn by itself; to end the turn, write NO_REPLY alone on the final line of this same response. If you need N replies, put N reply calls in THIS response.",
             json!({"type": "object", "required": ["event", "text"], "properties": {
-                "event": ref_prop("返信先イベントの短縮参照（例 e7）"),
+                "event": ref_prop("返信先イベント（e番号、または note1… / nevent1… / 64桁hex）"),
                 "text": str_prop("返信本文")
             }}),
             conv("not_exposed", "conversation_bound"),
         ),
         decl(
             "repost",
-            "イベントをリポストする。event に会話の e番号。結果は返らない。この呼び出しだけではターンは終わらない。これで終えるなら、同じ応答の最後の行に NO_REPLY だけを書く。複数のリポストは1回の応答でまとめて呼んでよく、分けて呼び直す必要はない。This call returns nothing. It does not end the turn by itself; to end the turn, write NO_REPLY alone on the final line of this same response. If you need N reposts, put N repost calls in THIS response.",
-            json!({"type": "object", "required": ["event"], "properties": {"event": ref_prop("対象イベントの短縮参照（例 e7）")}}),
-            conv("not_exposed", "conversation_bound"),
-        ),
-        decl(
-            "resolve",
-            "u番号/e番号の完全な生JSONを取得する（会話で省略された全文の参照）。",
-            json!({"type": "object", "required": ["ref"], "properties": {"ref": ref_prop("u番号またはe番号の短縮参照（例 u2 / e7）")}}),
+            "イベントをリポストする。event に会話の e番号か note1…（read_* や resolve の結果に出る id）。結果は返らない。この呼び出しだけではターンは終わらない。これで終えるなら、同じ応答の最後の行に NO_REPLY だけを書く。複数のリポストは1回の応答でまとめて呼んでよく、分けて呼び直す必要はない。This call returns nothing. It does not end the turn by itself; to end the turn, write NO_REPLY alone on the final line of this same response. If you need N reposts, put N repost calls in THIS response.",
+            json!({"type": "object", "required": ["event"], "properties": {"event": ref_prop("対象イベント（e番号、または note1… / nevent1… / 64桁hex）")}}),
             conv("not_exposed", "conversation_bound"),
         ),
         decl(
@@ -168,6 +162,9 @@ pub fn operation_declarations_with_files(enabled: bool) -> Value {
             conv("not_exposed", "agent_bound"),
         ),
     ]);
+    let list = operations.as_array_mut().unwrap();
+    list.extend(read::read_declarations());
+    list.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     // D-1092: watch の設定はオーナーだけに限る（他の op は co_agent / guest / trusted も可）。
     // watch_list は読むだけなので effect を read_only にする。
     for op in operations.as_array_mut().unwrap() {
@@ -199,7 +196,10 @@ pub fn operation_declarations_with_files(enabled: bool) -> Value {
 }
 
 mod follow_run;
+mod read;
 mod watch_ops;
+
+pub use read::DEFAULT_SEARCH_RELAYS;
 
 /// nostaro 実行結果（三結果へ写す前段）。
 enum Run {
@@ -222,6 +222,8 @@ pub struct NostrInvokeHandler {
     upload_policy: crate::share_yabu::UploadPolicy,
     /// D-1092: この instance の watch 集合（未接続なら None＝watch 系 op は拒否）。
     watches: Option<Arc<crate::watch_store::WatchRegistry>>,
+    /// D-1118: search_notes が問い合わせる NIP-50 リレー。
+    search_relays: Vec<String>,
 }
 
 impl NostrInvokeHandler {
@@ -240,7 +242,19 @@ impl NostrInvokeHandler {
             self_pubkey: String::new(),
             upload_policy: crate::share_yabu::UploadPolicy::default(),
             watches: None,
+            search_relays: DEFAULT_SEARCH_RELAYS
+                .iter()
+                .map(|r| r.to_string())
+                .collect(),
         }
+    }
+
+    /// D-1118: search_notes のリレー。空なら既定（[`DEFAULT_SEARCH_RELAYS`]）のまま。
+    pub fn with_search_relays(mut self, relays: &[String]) -> Self {
+        if !relays.is_empty() {
+            self.search_relays = relays.to_vec();
+        }
+        self
     }
 
     /// D-1092: watch の読み書き先を渡す。渡さない構成では watch 系 op を拒否する。
@@ -378,11 +392,6 @@ fn str_field<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
     payload.get(key).and_then(Value::as_str)
 }
 
-/// origin または 64hex pubkey を受ける。resolve 用に種別を判定する。
-fn is_hex64(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 fn outcome_name(outcome: &InvokeOutcome) -> &'static str {
     if matches!(outcome, InvokeOutcome::Rejected) {
         "rejected"
@@ -394,7 +403,7 @@ fn outcome_name(outcome: &InvokeOutcome) -> &'static str {
 fn run_to_outcome(run: Run) -> InvokeOutcome {
     match run {
         Run::Ok(stdout) => {
-            // 生 JSON があればそのまま、無ければ文字列として返す（resolve は生JSON・write は要約）。
+            // JSON があればそのまま、無ければ文字列として返す（write の要約）。
             let value = serde_json::from_str::<Value>(&stdout).unwrap_or(Value::String(stdout));
             InvokeOutcome::Ok(value)
         }
@@ -422,11 +431,14 @@ impl InvokeHandler for NostrInvokeHandler {
         // 配送を観測できる。read（resolve・照会クラス）は生 JSON 取得の代わりに短縮参照を
         // 返し、settle→resume が結果を読む経路（DI-08 非回帰）を観測できる。
         if self.dry_run {
-            if operation == "resolve" {
-                let reference = str_field(payload, "ref").unwrap_or_default();
-                return InvokeOutcome::Ok(
-                    json!({"dry_run": true, "kind": "resolve", "ref": reference}),
-                );
+            if read::READ_OPERATIONS.contains(&operation) {
+                let mut echo = json!({"dry_run": true, "kind": operation});
+                if let Some(fields) = payload.as_object() {
+                    for (key, value) in fields {
+                        echo[key] = value.clone();
+                    }
+                }
+                return InvokeOutcome::Ok(echo);
             }
             let body = match operation {
                 "reply" | "say" => str_field(payload, "text").unwrap_or_default(),
@@ -446,25 +458,24 @@ impl InvokeHandler for NostrInvokeHandler {
         if matches!(operation, "follow" | "unfollow") {
             return self.follow_or_unfollow(operation, payload).await;
         }
+        // D-1118: 読む op（副作用なし・結果は同じターンで返る）。
+        if read::READ_OPERATIONS.contains(&operation) {
+            return self.read_operation(operation, payload).await;
+        }
         // 入力欠落・不正は確定拒否（外部 I/O 0）。argv は "--" でオプション終端して positional を渡す。
         let dash = || "--".to_string();
         let mut argv: Vec<String> = match operation {
             "reply" => {
-                let (Some(origin), Some(text)) =
-                    (str_field(payload, "event"), str_field(payload, "text"))
-                else {
-                    return InvokeOutcome::Rejected;
-                };
-                let Some(id) = event_id_from_origin(origin) else {
+                let (Some(id), Some(text)) = (
+                    str_field(payload, "event").and_then(event_hex),
+                    str_field(payload, "text"),
+                ) else {
                     return InvokeOutcome::Rejected;
                 };
                 vec!["reply".into(), dash(), id, text.to_string()]
             }
             "reaction" => {
-                let Some(origin) = str_field(payload, "event") else {
-                    return InvokeOutcome::Rejected;
-                };
-                let Some(id) = event_id_from_origin(origin) else {
+                let Some(id) = str_field(payload, "event").and_then(event_hex) else {
                     return InvokeOutcome::Rejected;
                 };
                 let mut a = vec!["react".into(), dash(), id];
@@ -474,10 +485,7 @@ impl InvokeHandler for NostrInvokeHandler {
                 a
             }
             "repost" => {
-                let Some(origin) = str_field(payload, "event") else {
-                    return InvokeOutcome::Rejected;
-                };
-                let Some(id) = event_id_from_origin(origin) else {
+                let Some(id) = str_field(payload, "event").and_then(event_hex) else {
                     return InvokeOutcome::Rejected;
                 };
                 vec!["repost".into(), dash(), id]
@@ -491,12 +499,13 @@ impl InvokeHandler for NostrInvokeHandler {
                     let Some(user) = value.as_str() else {
                         return InvokeOutcome::Rejected;
                     };
-                    // core が u番号を pubkey へ解決済み。未解決（u番号のまま等）は投稿しない。
-                    if !is_hex64(user) {
+                    // core が u番号を pubkey へ解決済み（npub / nprofile も可）。未解決（u番号の
+                    // まま等）は投稿しない。
+                    let Some(user) = user_hex(user) else {
                         return InvokeOutcome::Rejected;
-                    }
+                    };
                     a.push("--mention".into());
-                    a.push(user.to_ascii_lowercase());
+                    a.push(user);
                 }
                 a.push(dash());
                 a.push(text.to_string());
@@ -528,23 +537,6 @@ impl InvokeHandler for NostrInvokeHandler {
                 };
                 vec!["upload".into(), dash(), path.to_string()]
             }
-            "resolve" => {
-                let Some(reference) = str_field(payload, "ref") else {
-                    return InvokeOutcome::Rejected;
-                };
-                if let Some(id) = event_id_from_origin(reference) {
-                    vec!["get".into(), dash(), id]
-                } else if is_hex64(reference) {
-                    vec![
-                        "profile".into(),
-                        "show".into(),
-                        "-p".into(),
-                        reference.to_string(),
-                    ]
-                } else {
-                    return InvokeOutcome::Rejected;
-                }
-            }
             // 宣言外は正常な core からは来ない。fail-closed。
             _ => return InvokeOutcome::Rejected,
         };
@@ -570,8 +562,8 @@ impl InvokeHandler for NostrInvokeHandler {
                 text.push_str(&urls.join("\n"));
             }
         }
-        // resolve は read（副作用なし）。他は relay/外部へ書く（二重投稿防止のため非ゼロ=Indeterminate）。
-        let publishes = operation != "resolve";
+        // ここに来るのは relay/外部へ書く op（二重投稿防止のため非ゼロ=Indeterminate）。
+        let publishes = true;
         if uploaded {
             let run = self.run_capturing(&argv, publishes).await;
             let ok = matches!(run.outcome, Run::Ok(_));
@@ -600,7 +592,7 @@ mod tests {
     fn declarations_are_sorted_and_complete() {
         let decls = operation_declarations();
         let arr = decls.as_array().unwrap();
-        assert_eq!(arr.len(), 12);
+        assert_eq!(arr.len(), 16);
         let names: Vec<&str> = arr.iter().map(|d| d["name"].as_str().unwrap()).collect();
         let mut sorted = names.clone();
         sorted.sort();
@@ -611,10 +603,14 @@ mod tests {
                 "follow",
                 "kind0",
                 "reaction",
+                "read_author_notes",
+                "read_thread",
+                "read_timeline",
                 "reply",
                 "repost",
                 "resolve",
                 "say",
+                "search_notes",
                 "unfollow",
                 "upload",
                 "watch_delete",
@@ -739,17 +735,17 @@ mod tests {
         // 全文一致（engine の実挙動: 発話ツールだけではターンは終わらず、NO_REPLY で終える）。
         assert_eq!(
             desc("reaction"),
-            "イベントにリアクションする。event に会話の e番号、emoji に絵文字（省略可）。結果は返らない。この呼び出しだけではターンは終わらない。これで終えるなら、同じ応答の最後の行に NO_REPLY だけを書く。複数のリアクションは1回の応答でまとめて呼んでよく、分けて呼び直す必要はない。This call returns nothing. It does not end the turn by itself; to end the turn, write NO_REPLY alone on the final line of this same response. If you need N reactions, put N reaction calls in THIS response.",
+            "イベントにリアクションする。event に会話の e番号か note1…（read_* や resolve の結果に出る id）、emoji に絵文字（省略可）。結果は返らない。この呼び出しだけではターンは終わらない。これで終えるなら、同じ応答の最後の行に NO_REPLY だけを書く。複数のリアクションは1回の応答でまとめて呼んでよく、分けて呼び直す必要はない。This call returns nothing. It does not end the turn by itself; to end the turn, write NO_REPLY alone on the final line of this same response. If you need N reactions, put N reaction calls in THIS response.",
             "reaction 説明文が全文と一致しない"
         );
         assert_eq!(
             desc("reply"),
-            "reply を呼ぶ応答では、地の文に何も書かない（最後の行の NO_REPLY だけは書いてよい）。地の文は別の発言として投稿されるので、返信が二重になる。イベントに返信する。event に会話の e番号、text に返信本文。返信の本文は text にだけ書く。結果は返らない。この呼び出しだけではターンは終わらない。これで終えるなら、同じ応答の最後の行に NO_REPLY だけを書く。複数の返信は1回の応答でまとめて呼んでよく、分けて呼び直す必要はない。In a response that calls reply, write no plain text except an optional final NO_REPLY line; plain text is posted as a separate message and would duplicate the reply. Put the reply body only in text. This call returns nothing. It does not end the turn by itself; to end the turn, write NO_REPLY alone on the final line of this same response. If you need N replies, put N reply calls in THIS response.",
+            "reply を呼ぶ応答では、地の文に何も書かない（最後の行の NO_REPLY だけは書いてよい）。地の文は別の発言として投稿されるので、返信が二重になる。イベントに返信する。event に会話の e番号か note1…（read_* や resolve の結果に出る id）、text に返信本文。返信の本文は text にだけ書く。結果は返らない。この呼び出しだけではターンは終わらない。これで終えるなら、同じ応答の最後の行に NO_REPLY だけを書く。複数の返信は1回の応答でまとめて呼んでよく、分けて呼び直す必要はない。In a response that calls reply, write no plain text except an optional final NO_REPLY line; plain text is posted as a separate message and would duplicate the reply. Put the reply body only in text. This call returns nothing. It does not end the turn by itself; to end the turn, write NO_REPLY alone on the final line of this same response. If you need N replies, put N reply calls in THIS response.",
             "reply 説明文が全文と一致しない"
         );
         assert_eq!(
             desc("repost"),
-            "イベントをリポストする。event に会話の e番号。結果は返らない。この呼び出しだけではターンは終わらない。これで終えるなら、同じ応答の最後の行に NO_REPLY だけを書く。複数のリポストは1回の応答でまとめて呼んでよく、分けて呼び直す必要はない。This call returns nothing. It does not end the turn by itself; to end the turn, write NO_REPLY alone on the final line of this same response. If you need N reposts, put N repost calls in THIS response.",
+            "イベントをリポストする。event に会話の e番号か note1…（read_* や resolve の結果に出る id）。結果は返らない。この呼び出しだけではターンは終わらない。これで終えるなら、同じ応答の最後の行に NO_REPLY だけを書く。複数のリポストは1回の応答でまとめて呼んでよく、分けて呼び直す必要はない。This call returns nothing. It does not end the turn by itself; to end the turn, write NO_REPLY alone on the final line of this same response. If you need N reposts, put N repost calls in THIS response.",
             "repost 説明文が全文と一致しない"
         );
     }

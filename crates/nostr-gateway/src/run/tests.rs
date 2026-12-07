@@ -39,6 +39,7 @@ fn watches_present_still_spawns_mention_keyword_lane() {
         }],
         delivery_mode: None,
         access: AccessConfig::default(),
+        search_relays: vec![],
     };
     let watched = vec![WatchSetting {
         id: 3,

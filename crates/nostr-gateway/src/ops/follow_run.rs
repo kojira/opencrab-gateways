@@ -18,7 +18,7 @@ use crate::secret::SECRET_ENV;
 
 impl NostrInvokeHandler {
     /// nostaro の起動。`--config` を先頭に付け、stdin は閉じる（LLM の入力を待たせない）。
-    fn command(&self, argv: &[String]) -> Command {
+    pub(super) fn command(&self, argv: &[String]) -> Command {
         let mut cmd = Command::new(&self.nostaro_bin);
         cmd.arg("--config")
             .arg(&self.config_path)

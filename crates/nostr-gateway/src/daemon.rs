@@ -201,7 +201,16 @@ where
                         .unwrap()
                         .mark_pending(&row.instance_id, row.desired_generation)?;
                 }
-                StartupDecision::StartReady => {}
+                StartupDecision::StartReady => {
+                    // A ready row can still carry the pid/nonce of a child from before the
+                    // restart; `start_ready` would treat it as already starting and never start.
+                    if row.process_nonce.is_some() || row.process_id.is_some() {
+                        self.store
+                            .lock()
+                            .unwrap()
+                            .clear_ready_process(&row.instance_id, row.desired_generation)?;
+                    }
+                }
                 StartupDecision::AdoptRunning => {
                     let child = self
                         .factory

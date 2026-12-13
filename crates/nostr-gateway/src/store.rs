@@ -321,10 +321,14 @@ impl NostrStore {
         nonce: &str,
     ) -> Result<bool> {
         Ok(self.conn.execute(
-            "UPDATE instances SET lifecycle_state='running',updated_at=?5
+            // The child can report readiness before the supervisor's `spawned` callback has run
+            // `record_started`, so this sets the pid and nonce itself instead of requiring them.
+            // The caller has already checked the nonce against the one it placed.
+            "UPDATE instances SET lifecycle_state='running',process_id=?3,process_nonce=?4,
+             updated_at=?5
              WHERE instance_id=?1 AND desired_generation=?2
              AND applied_generation=?2 AND lifecycle_state='ready' AND enabled=1
-             AND process_id=?3 AND process_nonce=?4",
+             AND (process_nonce IS NULL OR process_nonce=?4)",
             params![
                 instance_id,
                 generation,
@@ -332,6 +336,15 @@ impl NostrStore {
                 nonce,
                 chrono::Utc::now().to_rfc3339()
             ],
+        )? == 1)
+    }
+
+    /// Forgets the process of a `ready` row whose process is gone, so the row can start again.
+    pub fn clear_ready_process(&self, instance_id: &str, generation: u64) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE instances SET process_id=NULL,process_nonce=NULL,updated_at=?3
+             WHERE instance_id=?1 AND desired_generation=?2 AND lifecycle_state='ready'",
+            params![instance_id, generation, chrono::Utc::now().to_rfc3339()],
         )? == 1)
     }
 

@@ -307,10 +307,12 @@ fn public_chat_room_line(event: &WatchEvent) -> Option<String> {
         .and_then(|c| c.name.as_deref())
         .map(|n| n.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|n| !n.is_empty());
-    Some(match name {
-        Some(name) => format!("[パブリックチャット「{name}」]"),
-        None => "[パブリックチャット]".to_string(),
-    })
+    // reply を使わない地の文は部屋ではなく通常の投稿（kind:1）になるので、それも伝える。
+    let room = match name {
+        Some(name) => format!("パブリックチャット「{name}」"),
+        None => "パブリックチャット".to_string(),
+    };
+    Some(format!("[{room}の発言。reply で返すとこの部屋に届く]"))
 }
 
 fn inbound_kind_label(event: &WatchEvent) -> &'static str {
@@ -455,7 +457,7 @@ mod tests {
         let mapped = map_event(&event, &self_pk, false, &Lane::default_lane(), None).unwrap();
         assert_eq!(
             mapped.text,
-            "[パブリックチャット「雑談部屋」]\nhello\n[Nostr kind:42 パブリックチャット]"
+            "[パブリックチャット「雑談部屋」の発言。reply で返すとこの部屋に届く]\nhello\n[Nostr kind:42 パブリックチャット]"
         );
         assert_eq!(mapped.route, Route::Immediate);
         // 部屋（root e タグ）は返信先の投稿ではない。
@@ -465,7 +467,7 @@ mod tests {
         let mapped = map_event(&unnamed, &self_pk, false, &Lane::default_lane(), None).unwrap();
         assert_eq!(
             mapped.text,
-            "[パブリックチャット]\nhello\n[Nostr kind:42 パブリックチャット]"
+            "[パブリックチャットの発言。reply で返すとこの部屋に届く]\nhello\n[Nostr kind:42 パブリックチャット]"
         );
         // 部屋の行は会話表示で剥がされる `[… kind:N …]` 形にしない。
         assert!(!public_chat_room_line(&unnamed).unwrap().contains(" kind:"));

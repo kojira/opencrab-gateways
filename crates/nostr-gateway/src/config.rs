@@ -253,13 +253,13 @@ pub fn watches_beyond_self(filter: &WatchFilter) -> bool {
 ///
 /// instance の filter を土台に、`name` を keyword として無条件で足す。
 /// hex pubkey は本文 substring にならないので入れない。
-/// p タグ対象は `self_pubkey`（`--npub`）。kind は 1 と 7 を必ず含める。
+/// p タグ対象は `self_pubkey`（`--npub`）。kind は 1・7・42（パブリックチャット）を必ず含める。
 pub fn mention_lane_filter(cfg: &InstanceConfig) -> WatchFilter {
     let mut filter = cfg.filter.clone();
     if let Some(name) = cfg.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         push_keyword_once(&mut filter.keywords, name);
     }
-    for kind in [1u32, 7] {
+    for kind in [1u32, 7, crate::map::PUBLIC_CHAT_KIND] {
         if !filter.kinds.contains(&kind) {
             filter.kinds.push(kind);
         }
@@ -549,6 +549,7 @@ mod tests {
         assert_eq!(filter.npub.as_deref(), Some(cfg.self_pubkey.as_str()));
         assert!(filter.kinds.contains(&1), "{:?}", filter.kinds);
         assert!(filter.kinds.contains(&7), "{:?}", filter.kinds);
+        assert!(filter.kinds.contains(&42), "{:?}", filter.kinds);
         assert!(!watches_beyond_self(&cfg.filter));
     }
 

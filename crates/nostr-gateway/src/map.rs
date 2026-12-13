@@ -18,7 +18,21 @@ pub struct WatchEvent {
     pub content: String,
     #[serde(default)]
     pub tags: Vec<Vec<String>>,
+    /// NIP-28 パブリックチャット（kind:42）の部屋。nostaro watch が kind:42 にだけ付ける。
+    #[serde(default)]
+    pub channel: Option<WatchChannel>,
 }
+
+/// kind:42 が投稿された部屋。`name` は部屋の作成イベントが取れなかったとき無い。
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct WatchChannel {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// NIP-28 パブリックチャットのメッセージ。
+pub const PUBLIC_CHAT_KIND: u32 = 42;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
@@ -281,7 +295,24 @@ fn push_image_url(urls: &mut Vec<String>, candidate: &str) {
     }
 }
 
-fn inbound_kind_label(event: &WatchEvent) -> &'static str {
+fn inbound_kind_label(event: &WatchEvent) -> String {
+    if event.kind == PUBLIC_CHAT_KIND {
+        // 部屋の名前を出して、kind:1 のノートと見分けられるようにする。返信は同じ部屋へ届く。
+        let name = event
+            .channel
+            .as_ref()
+            .and_then(|c| c.name.as_deref())
+            .map(str::trim)
+            .filter(|n| !n.is_empty());
+        return match name {
+            Some(name) => format!("パブリックチャット「{name}」"),
+            None => "パブリックチャット".to_string(),
+        };
+    }
+    simple_kind_label(event).to_string()
+}
+
+fn simple_kind_label(event: &WatchEvent) -> &'static str {
     if event.kind == 4 || event.kind == 1059 {
         return "DM";
     }
@@ -321,10 +352,15 @@ fn parent_event_id(event: &WatchEvent) -> Option<String> {
         .iter()
         .filter(|t| t.first().map(|s| s == "e").unwrap_or(false))
         .collect();
-    let chosen = e_tags
+    let marked = e_tags
         .iter()
-        .find(|t| t.get(3).map(|m| m == "reply").unwrap_or(false))
-        .or_else(|| e_tags.last())?;
+        .find(|t| t.get(3).map(|m| m == "reply").unwrap_or(false));
+    // kind:42 の root e タグは部屋（kind:40）で、返信先の投稿ではない。reply マークだけを見る。
+    let chosen = if event.kind == PUBLIC_CHAT_KIND {
+        marked?
+    } else {
+        marked.or_else(|| e_tags.last())?
+    };
     chosen.get(1).and_then(|v| normalize_author_id(v))
 }
 
@@ -356,6 +392,7 @@ mod tests {
             kind,
             content: "hello".into(),
             tags,
+            channel: None,
         }
     }
 
@@ -391,6 +428,60 @@ mod tests {
         );
         assert_eq!(mapped.author_id, "22".repeat(32));
         assert_eq!(mapped.route, Route::Immediate);
+    }
+
+    fn chat(name: Option<&str>, tags: Vec<Vec<String>>) -> WatchEvent {
+        let mut event = ev(PUBLIC_CHAT_KIND, tags);
+        event.channel = Some(WatchChannel {
+            id: "cc".repeat(32),
+            name: name.map(str::to_string),
+        });
+        event
+    }
+
+    #[test]
+    fn public_chat_anchor_names_the_room() {
+        let self_pk = self_pk();
+        let room = vec!["e".into(), "cc".repeat(32), String::new(), "root".into()];
+        let event = chat(Some("雑談部屋"), vec![room.clone()]);
+        let mapped = map_event(&event, &self_pk, false, &Lane::default_lane(), None).unwrap();
+        assert_eq!(
+            mapped.text,
+            "hello\n[Nostr kind:42 パブリックチャット「雑談部屋」]"
+        );
+        assert_eq!(mapped.route, Route::Immediate);
+        // 部屋（root e タグ）は返信先の投稿ではない。
+        assert_eq!(mapped.reply_target, None);
+
+        let unnamed = chat(None, vec![room]);
+        let mapped = map_event(&unnamed, &self_pk, false, &Lane::default_lane(), None).unwrap();
+        assert_eq!(mapped.text, "hello\n[Nostr kind:42 パブリックチャット]");
+    }
+
+    #[test]
+    fn public_chat_reply_target_is_the_reply_marked_message() {
+        let self_pk = self_pk();
+        let event = chat(
+            Some("r"),
+            vec![
+                vec!["e".into(), "cc".repeat(32), String::new(), "root".into()],
+                vec!["e".into(), "bb".repeat(32), String::new(), "reply".into()],
+            ],
+        );
+        let mapped = map_event(&event, &self_pk, false, &Lane::default_lane(), None).unwrap();
+        assert_eq!(mapped.reply_target, Some("bb".repeat(32)));
+    }
+
+    #[test]
+    fn watch_line_with_channel_parses() {
+        let line = format!(
+            r#"{{"id":"{}","pubkey":"{}","created_at":1,"kind":42,"content":"x","tags":[],"channel":{{"id":"{}","name":"部屋"}}}}"#,
+            "aa".repeat(32),
+            "22".repeat(32),
+            "cc".repeat(32)
+        );
+        let event = parse_watch_line(&line).unwrap();
+        assert_eq!(event.channel.unwrap().name.as_deref(), Some("部屋"));
     }
 
     #[test]

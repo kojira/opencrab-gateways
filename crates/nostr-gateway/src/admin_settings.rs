@@ -53,6 +53,7 @@ pub(crate) fn get(row: &InstanceRow) -> Result<Value> {
     let mut value = summary(row);
     value["settings"] = json!({
         "relays": pick("relays"),
+        "search_relays": config.get("search_relays").cloned().unwrap_or_else(|| json!([])),
         "name": pick("name"),
         "self_pubkey": pick("self_pubkey"),
         "filter": config.get("filter").cloned().unwrap_or_else(|| json!({})),
@@ -70,18 +71,13 @@ struct ConfigEdit {
     name: String,
     #[serde(default)]
     filter: WatchFilter,
+    /// NIP-50 relays for `search_notes`. Missing keeps the stored value; empty clears it.
+    #[serde(default)]
+    search_relays: Option<Vec<String>>,
 }
 
-pub(crate) fn set_config(
-    store: &NostrStore,
-    row: &InstanceRow,
-    request: &Request,
-) -> Result<Value> {
-    let edit: ConfigEdit =
-        serde_json::from_value(request.settings.clone().context("settings required")?)
-            .context("settings must be {relays, name, filter}")?;
-    let relays: Vec<String> = edit
-        .relays
+fn relay_urls(raw: &[String]) -> Result<Vec<String>> {
+    let relays: Vec<String> = raw
         .iter()
         .map(|relay| relay.trim().to_string())
         .filter(|relay| !relay.is_empty())
@@ -93,8 +89,28 @@ pub(crate) fn set_config(
             "every relay must be a ws:// or wss:// URL"
         );
     }
+    Ok(relays)
+}
+
+pub(crate) fn set_config(
+    store: &NostrStore,
+    row: &InstanceRow,
+    request: &Request,
+) -> Result<Value> {
+    let edit: ConfigEdit =
+        serde_json::from_value(request.settings.clone().context("settings required")?)
+            .context("settings must be {relays, name, filter, search_relays?}")?;
+    let relays = relay_urls(&edit.relays)?;
     let mut config = stored_config(row)?;
     config.insert("relays".into(), json!(relays));
+    if let Some(search) = &edit.search_relays {
+        let search = relay_urls(search)?;
+        if search.is_empty() {
+            config.remove("search_relays");
+        } else {
+            config.insert("search_relays".into(), json!(search));
+        }
+    }
     config.insert("name".into(), json!(edit.name.trim()));
     config.insert("filter".into(), serde_json::to_value(&edit.filter)?);
     let encoded = encode(&config)?;

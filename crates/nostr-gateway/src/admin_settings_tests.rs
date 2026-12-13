@@ -368,3 +368,56 @@ async fn a_key_pasted_into_access_is_rejected_without_echoing_it() {
     .await;
     assert!(!reply.to_string().contains(&nsec), "input echoed: {reply}");
 }
+
+#[tokio::test]
+async fn set_config_stores_keeps_and_clears_search_relays() {
+    let f = fixture(PathBuf::from("/nonexistent")).await;
+    let stored = |f: &Fixture| -> Value {
+        let row = f.store.lock().unwrap().get(ID).unwrap().unwrap();
+        serde_json::from_slice(&crate::config::decode_config_b64(&row.config_b64).unwrap()).unwrap()
+    };
+    let set = |search: Option<Value>| {
+        let mut settings = json!({"relays": ["wss://new.example"], "name": "crab"});
+        if let Some(search) = search {
+            settings["search_relays"] = search;
+        }
+        op("set_config", json!({ "settings": settings }))
+    };
+    let bad = call(&f.socket, set(Some(json!(["https://search.example"])))).await;
+    assert_eq!(bad["ok"], json!(false), "{bad}");
+
+    let good = call(
+        &f.socket,
+        set(Some(json!([
+            " wss://search.example ",
+            "",
+            "wss://r.example"
+        ]))),
+    )
+    .await;
+    assert_eq!(good["ok"], json!(true), "{good}");
+    assert_eq!(
+        stored(&f)["search_relays"],
+        json!(["wss://search.example", "wss://r.example"])
+    );
+    let shown = call(&f.socket, op("get", json!({}))).await;
+    assert_eq!(
+        shown["result"]["settings"]["search_relays"],
+        json!(["wss://search.example", "wss://r.example"]),
+        "{shown}"
+    );
+
+    // An edit without the field (an older page) keeps the stored list.
+    assert_eq!(call(&f.socket, set(None)).await["ok"], json!(true));
+    assert_eq!(
+        stored(&f)["search_relays"],
+        json!(["wss://search.example", "wss://r.example"])
+    );
+
+    // An empty list clears it, so search_notes falls back to relays.
+    assert_eq!(
+        call(&f.socket, set(Some(json!([])))).await["ok"],
+        json!(true)
+    );
+    assert!(stored(&f).get("search_relays").is_none());
+}

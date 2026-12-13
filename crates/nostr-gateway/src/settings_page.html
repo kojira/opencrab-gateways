@@ -63,8 +63,9 @@ th, td { border: 1px solid var(--line); padding: .4rem .5rem; text-align: left; 
 <div class="inline"><span id="enabled-label"></span>
   <span><button id="enable">起動</button><button id="disable">停止</button></span></div>
 
-<h2>基本（relays・name・filter）</h2>
+<h2>基本（relays・search_relays・name・filter）</h2>
 <label>relays（1 行に 1 つ、ws:// か wss://）<textarea id="relays"></textarea></label>
+<label>search_relays（search_notes で使う NIP-50 リレー。1 行に 1 つ。空なら relays を使う）<textarea id="search-relays"></textarea></label>
 <label>name（エージェントの表示名。メンションの検出に使う）<input id="name" type="text"></label>
 <label>filter.authors（カンマ区切り）<input id="filter-authors" type="text"></label>
 <label>filter.keywords（カンマ区切り）<input id="filter-keywords" type="text"></label>
@@ -147,6 +148,7 @@ function show() {
   $('state').textContent = 'instance ' + i.instance_id + ' / 状態 ' + i.lifecycle_state;
   $('enabled-label').textContent = i.enabled ? '起動中（enabled）' : '停止中（disabled）';
   $('relays').value = (i.settings.relays || []).join('\n');
+  $('search-relays').value = (i.settings.search_relays || []).join('\n');
   $('name').value = i.settings.name || '';
   const f = i.settings.filter || {};
   $('filter-authors').value = (f.authors || []).join(', ');
@@ -199,7 +201,7 @@ $('instance').onchange = show;
 $('enable').onclick = () => run(() => call(base() + '/enabled', { enabled: true }), '起動しました');
 $('disable').onclick = () => run(() => call(base() + '/enabled', { enabled: false }), '停止しました');
 $('save-config').onclick = () => run(() => call(base() + '/config', {
-  relays: lines($('relays').value), name: $('name').value,
+  relays: lines($('relays').value), search_relays: lines($('search-relays').value), name: $('name').value,
   filter: { authors: csv($('filter-authors').value), keywords: csv($('filter-keywords').value), kinds: ints($('filter-kinds').value) },
 }), '基本を保存しました');
 $('save-access').onclick = () => run(() => {

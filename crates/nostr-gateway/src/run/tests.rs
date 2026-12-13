@@ -132,6 +132,7 @@ fn watch_event(kind: u32, tags: Vec<Vec<String>>) -> WatchEvent {
         kind,
         content: "hi".into(),
         tags,
+        channel: None,
     }
 }
 
@@ -229,6 +230,7 @@ fn timeline_event(n: u8, created_at: i64) -> WatchEvent {
         kind: 1,
         content: format!("e{n}"),
         tags: vec![],
+        channel: None,
     }
 }
 

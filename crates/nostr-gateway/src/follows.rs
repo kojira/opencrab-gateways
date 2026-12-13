@@ -160,6 +160,7 @@ mod tests {
             kind: 1,
             content: "のすたろう".into(),
             tags: vec![],
+            channel: None,
         }
     }
 

@@ -559,3 +559,72 @@ fn s5_nostr_runtime_config_rejects_core_and_legacy_database_paths() {
     });
     assert!(serde_json::from_value::<DaemonConfig>(legacy).is_err());
 }
+
+/// The child can report readiness before the supervisor records its pid and nonce. The row must
+/// still become `running`, and a restart must not find a `ready` row holding a dead child's nonce.
+#[test]
+fn readiness_before_record_started_still_marks_running() {
+    use opencrab_process_supervisor::lifecycle::LifecycleState;
+    let temp = tempfile::tempdir().unwrap();
+    let store = NostrStore::open(&temp.path().join("owner.db")).unwrap();
+    let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let generation = store
+        .upsert_desired(id, "agent", "e30=", &[], "token", true, &[9; 32])
+        .unwrap();
+    store.mark_provisioning(id, generation).unwrap();
+    store.mark_verified(id, generation, true).unwrap();
+    assert!(store.mark_running(id, generation, 4242, "nonce").unwrap());
+    // The late `spawned` callback finds the row already running and changes nothing.
+    assert!(!store.record_started(id, generation, 4242, "nonce").unwrap());
+    let row = store.get(id).unwrap().unwrap();
+    assert_eq!(row.lifecycle_state, LifecycleState::Running);
+    assert_eq!(row.process_id, Some(4242));
+    assert_eq!(row.process_nonce.as_deref(), Some("nonce"));
+}
+
+#[test]
+fn mark_running_refuses_a_different_nonce() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = NostrStore::open(&temp.path().join("owner.db")).unwrap();
+    let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let generation = store
+        .upsert_desired(id, "agent", "e30=", &[], "token", true, &[9; 32])
+        .unwrap();
+    store.mark_provisioning(id, generation).unwrap();
+    store.mark_verified(id, generation, true).unwrap();
+    store.record_started(id, generation, 4242, "new").unwrap();
+    assert!(!store.mark_running(id, generation, 4242, "old").unwrap());
+}
+
+#[tokio::test]
+async fn startup_clears_a_dead_child_left_on_a_ready_row() {
+    use opencrab_process_supervisor::lifecycle::{LifecycleState, ProcessObservation};
+    let temp = tempfile::tempdir().unwrap();
+    let store = NostrStore::open(&temp.path().join("owner.db")).unwrap();
+    let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let generation = store
+        .upsert_desired(id, "agent", "e30=", &[], "token", true, &[9; 32])
+        .unwrap();
+    store.mark_provisioning(id, generation).unwrap();
+    store.mark_verified(id, generation, true).unwrap();
+    store.record_started(id, generation, 4242, "nonce").unwrap();
+    let daemon = NostrDaemon::new(
+        store,
+        [9; 32],
+        Arc::new(RecoveryFactory {
+            observation: ProcessObservation::Missing,
+            reaped: Arc::new(AtomicUsize::new(0)),
+            cleaned: Arc::new(AtomicUsize::new(0)),
+            exit: Arc::new(Notify::new()),
+            kills: Arc::new(AtomicUsize::new(0)),
+        }),
+    )
+    .unwrap();
+    daemon.recover_startup().await.unwrap();
+    let row = daemon.store().lock().unwrap().get(id).unwrap().unwrap();
+    assert_eq!(row.lifecycle_state, LifecycleState::Ready);
+    assert_eq!(row.process_id, None);
+    assert_eq!(row.process_nonce, None);
+    assert!(row.lifecycle().child_may_start());
+    daemon.shutdown().await;
+}

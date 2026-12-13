@@ -42,7 +42,6 @@ songbird = { version = "0.6", default-features = false, features = ["serenity", 
 serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "model", "cache", "rustls_backend", "voice"] }
 
 opencrab-process-supervisor = { path = "crates/process-supervisor" }
-opencrab-web-gateway = { path = "crates/web-gateway" }
 opencrab-nostr-gateway = { path = "crates/nostr-gateway" }
 opencrab-discord-gateway = { path = "crates/discord-gateway" }
 

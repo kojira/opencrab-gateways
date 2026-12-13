@@ -295,24 +295,28 @@ fn push_image_url(urls: &mut Vec<String>, candidate: &str) {
     }
 }
 
-fn inbound_kind_label(event: &WatchEvent) -> String {
-    if event.kind == PUBLIC_CHAT_KIND {
-        // 部屋の名前を出して、kind:1 のノートと見分けられるようにする。返信は同じ部屋へ届く。
-        let name = event
-            .channel
-            .as_ref()
-            .and_then(|c| c.name.as_deref())
-            .map(str::trim)
-            .filter(|n| !n.is_empty());
-        return match name {
-            Some(name) => format!("パブリックチャット「{name}」"),
-            None => "パブリックチャット".to_string(),
-        };
+/// kind:42 の部屋を示す行。会話表示は `[… kind:N …]` のメタ行を剥がすので、エージェントに
+/// 見せる部屋の情報はそれと別の行にする。返信は同じ部屋へ届く（nostaro reply が kind:42 で返す）。
+fn public_chat_room_line(event: &WatchEvent) -> Option<String> {
+    if event.kind != PUBLIC_CHAT_KIND {
+        return None;
     }
-    simple_kind_label(event).to_string()
+    let name = event
+        .channel
+        .as_ref()
+        .and_then(|c| c.name.as_deref())
+        .map(|n| n.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|n| !n.is_empty());
+    Some(match name {
+        Some(name) => format!("[パブリックチャット「{name}」]"),
+        None => "[パブリックチャット]".to_string(),
+    })
 }
 
-fn simple_kind_label(event: &WatchEvent) -> &'static str {
+fn inbound_kind_label(event: &WatchEvent) -> &'static str {
+    if event.kind == PUBLIC_CHAT_KIND {
+        return "パブリックチャット";
+    }
     if event.kind == 4 || event.kind == 1059 {
         return "DM";
     }
@@ -337,10 +341,14 @@ fn history_text(event: &WatchEvent) -> String {
         kind = event.kind,
         label = inbound_kind_label(event),
     );
-    if event.content.trim().is_empty() {
+    let body = if event.content.trim().is_empty() {
         anchor
     } else {
         format!("{}\n{anchor}", event.content)
+    };
+    match public_chat_room_line(event) {
+        Some(room) => format!("{room}\n{body}"),
+        None => body,
     }
 }
 
@@ -447,7 +455,7 @@ mod tests {
         let mapped = map_event(&event, &self_pk, false, &Lane::default_lane(), None).unwrap();
         assert_eq!(
             mapped.text,
-            "hello\n[Nostr kind:42 パブリックチャット「雑談部屋」]"
+            "[パブリックチャット「雑談部屋」]\nhello\n[Nostr kind:42 パブリックチャット]"
         );
         assert_eq!(mapped.route, Route::Immediate);
         // 部屋（root e タグ）は返信先の投稿ではない。
@@ -455,7 +463,12 @@ mod tests {
 
         let unnamed = chat(None, vec![room]);
         let mapped = map_event(&unnamed, &self_pk, false, &Lane::default_lane(), None).unwrap();
-        assert_eq!(mapped.text, "hello\n[Nostr kind:42 パブリックチャット]");
+        assert_eq!(
+            mapped.text,
+            "[パブリックチャット]\nhello\n[Nostr kind:42 パブリックチャット]"
+        );
+        // 部屋の行は会話表示で剥がされる `[… kind:N …]` 形にしない。
+        assert!(!public_chat_room_line(&unnamed).unwrap().contains(" kind:"));
     }
 
     #[test]

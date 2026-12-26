@@ -499,7 +499,9 @@ mod tests {
 
     /// Answers each request in turn with the next `(status, body)` and records the signed
     /// `payload` tag of each request.
-    async fn reply_each(replies: Vec<(u16, &'static str)>) -> (UploadPolicy, Arc<Mutex<Vec<String>>>) {
+    async fn reply_each(
+        replies: Vec<(u16, &'static str)>,
+    ) -> (UploadPolicy, Arc<Mutex<Vec<String>>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/upload", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -515,7 +517,10 @@ mod tests {
                 let length: usize = head
                     .to_ascii_lowercase()
                     .lines()
-                    .find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().to_owned()))
+                    .find_map(|l| {
+                        l.strip_prefix("content-length:")
+                            .map(|v| v.trim().to_owned())
+                    })
                     .unwrap()
                     .parse()
                     .unwrap();
@@ -586,7 +591,10 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, UploadError::Refused(_)), "{error}");
-        assert!(error.to_string().contains("payload hash mismatch"), "{error}");
+        assert!(
+            error.to_string().contains("payload hash mismatch"),
+            "{error}"
+        );
         assert_eq!(seen.lock().unwrap().len(), 2);
     }
 

@@ -309,7 +309,11 @@ async fn reply_and_say_upload_verified_bytes_then_publish_once_with_ordered_urls
             // The signed payload is the file's hash (share.yabu.me checks it since 2026-12).
             let hash = format!(
                 "{:x}",
-                Sha256::digest(if i == 0 { b"first".as_slice() } else { b"second".as_slice() })
+                Sha256::digest(if i == 0 {
+                    b"first".as_slice()
+                } else {
+                    b"second".as_slice()
+                })
             );
             let encoded = header(&request.headers, "authorization")
                 .strip_prefix("Nostr ")

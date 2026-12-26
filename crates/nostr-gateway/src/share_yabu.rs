@@ -143,9 +143,33 @@ async fn response_text(mut response: reqwest::Response, authorization: &str) -> 
 pub(crate) struct PreparedUpload {
     body: Vec<u8>,
     content_type: String,
+    /// NIP-98 token whose `payload` is the SHA-256 of the file (what the server checks now).
     authorization: String,
+    /// The same token with `payload` = SHA-256 of the whole multipart body (what the server
+    /// checked before). Sent once only if the first is refused as a payload hash mismatch.
+    body_hash_authorization: String,
     sha256: String,
     size: u64,
+}
+
+/// The server's 401 text when the signed `payload` is not the hash it expects.
+const PAYLOAD_HASH_MISMATCH: &str = "payload hash mismatch";
+
+fn nip98_token(keys: &Keys, endpoint: &str, payload_hash: &str) -> Result<String, String> {
+    let tags = vec![
+        Tag::parse(["u", endpoint]).map_err(|e| format!("NIP-98 u tag: {e}"))?,
+        Tag::parse(["method", "POST"]).map_err(|e| format!("NIP-98 method tag: {e}"))?,
+        Tag::parse(["payload", payload_hash]).map_err(|e| format!("NIP-98 payload tag: {e}"))?,
+    ];
+    let event = EventBuilder::new(Kind::Custom(27235), "")
+        .custom_created_at(Timestamp::now())
+        .tags(tags)
+        .sign_with_keys(keys)
+        .map_err(|e| format!("NIP-98 signing: {e}"))?;
+    Ok(format!(
+        "Nostr {}",
+        STANDARD.encode(event.as_json().as_bytes())
+    ))
 }
 
 // Encode once and sign the exact wire body before marking transmission possible.
@@ -162,21 +186,12 @@ pub(crate) fn prepare(
     ).into_bytes();
     body.extend_from_slice(&file.bytes);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let payload_hash = format!("{:x}", Sha256::digest(&body));
-    let tags = vec![
-        Tag::parse(["u", &policy.endpoint]).map_err(|e| format!("NIP-98 u tag: {e}"))?,
-        Tag::parse(["method", "POST"]).map_err(|e| format!("NIP-98 method tag: {e}"))?,
-        Tag::parse(["payload", &payload_hash]).map_err(|e| format!("NIP-98 payload tag: {e}"))?,
-    ];
-    let event = EventBuilder::new(Kind::Custom(27235), "")
-        .custom_created_at(Timestamp::now())
-        .tags(tags)
-        .sign_with_keys(keys)
-        .map_err(|e| format!("NIP-98 signing: {e}"))?;
+    let body_hash = format!("{:x}", Sha256::digest(&body));
     Ok(PreparedUpload {
+        authorization: nip98_token(keys, &policy.endpoint, &file.sha256)?,
+        body_hash_authorization: nip98_token(keys, &policy.endpoint, &body_hash)?,
         body,
         content_type: format!("multipart/form-data; boundary={boundary}"),
-        authorization: format!("Nostr {}", STANDARD.encode(event.as_json().as_bytes())),
         sha256: file.sha256,
         size,
     })
@@ -187,21 +202,41 @@ pub(crate) async fn upload(
     client: &Client,
     prepared: PreparedUpload,
 ) -> Result<String, UploadError> {
-    let authorization = prepared.authorization;
-    let mut response = client
-        .post(&policy.endpoint)
-        .header(header::AUTHORIZATION, authorization.as_str())
-        .header(header::CONTENT_TYPE, prepared.content_type)
-        .header(header::CONTENT_LENGTH, prepared.body.len())
-        .body(prepared.body)
-        .send()
+    let send = |authorization: &str| {
+        client
+            .post(&policy.endpoint)
+            .header(header::AUTHORIZATION, authorization)
+            .header(header::CONTENT_TYPE, prepared.content_type.as_str())
+            .header(header::CONTENT_LENGTH, prepared.body.len())
+            .body(prepared.body.clone())
+            .send()
+    };
+    let mut authorization = prepared.authorization.as_str();
+    let mut response = send(authorization)
         .await
         .map_err(|e| transport("upload", &e))?;
-    let status = response.status().as_u16();
+    let mut status = response.status().as_u16();
+    if status == 401 {
+        let text = response_text(response, authorization).await;
+        if !text.contains(PAYLOAD_HASH_MISMATCH) {
+            return Err(UploadError::Refused(format!("upload HTTP 401: {text}")));
+        }
+        // The server checks the other payload hash. A refused upload stored nothing, so
+        // sending the same file once more cannot duplicate it.
+        tracing::info!(
+            first = %format!("upload HTTP 401: {text}"),
+            "upload retried with the multipart body hash"
+        );
+        authorization = prepared.body_hash_authorization.as_str();
+        response = send(authorization)
+            .await
+            .map_err(|e| transport("upload", &e))?;
+        status = response.status().as_u16();
+    }
     if !(200..=202).contains(&status) {
         let cause = format!(
             "upload HTTP {status}: {}",
-            response_text(response, &authorization).await
+            response_text(response, authorization).await
         );
         return Err(match status {
             401 | 402 | 403 | 413 | 415 | 429 => UploadError::Refused(cause),
@@ -351,6 +386,7 @@ pub(crate) async fn upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
@@ -459,6 +495,117 @@ mod tests {
             error.to_string(),
             "Refused: upload HTTP 401: bad auth <redacted>"
         );
+    }
+
+    /// Answers each request in turn with the next `(status, body)` and records the signed
+    /// `payload` tag of each request.
+    async fn reply_each(
+        replies: Vec<(u16, &'static str)>,
+    ) -> (UploadPolicy, Arc<Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/upload", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&seen);
+        tokio::spawn(async move {
+            for (status, body) in replies {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(socket.read_u8().await.unwrap());
+                }
+                let head = String::from_utf8(head).unwrap();
+                let length: usize = head
+                    .to_ascii_lowercase()
+                    .lines()
+                    .find_map(|l| {
+                        l.strip_prefix("content-length:")
+                            .map(|v| v.trim().to_owned())
+                    })
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let mut request = vec![0; length];
+                socket.read_exact(&mut request).await.unwrap();
+                let token = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("authorization: Nostr "))
+                    .unwrap();
+                let event =
+                    nostr::Event::from_json(STANDARD.decode(token.trim()).unwrap()).unwrap();
+                let payload = serde_json::to_value(&event).unwrap()["tags"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|t| t[0] == "payload")
+                    .unwrap()[1]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                record.lock().unwrap().push(payload);
+                let reply = format!(
+                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        (
+            UploadPolicy::local(endpoint, Duration::from_secs(5), Duration::from_secs(5)),
+            seen,
+        )
+    }
+
+    const MISMATCH: &str =
+        r#"{"status":"error","message":"Auth header payload hash mismatch on upload"}"#;
+
+    fn file_hash() -> String {
+        format!("{:x}", Sha256::digest(b"hello"))
+    }
+
+    #[tokio::test]
+    async fn signs_the_file_hash_first() {
+        let (policy, seen) = reply_each(vec![(503, "down")]).await;
+        let error = upload(&policy, &policy.client().unwrap(), prepared(&policy))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, UploadError::Uncertain(_)), "{error}");
+        assert_eq!(*seen.lock().unwrap(), vec![file_hash()]);
+    }
+
+    #[tokio::test]
+    async fn payload_hash_mismatch_is_retried_once_with_the_body_hash() {
+        let (policy, seen) = reply_each(vec![(401, MISMATCH), (503, "down")]).await;
+        let prepared = prepared(&policy);
+        let body_hash = format!("{:x}", Sha256::digest(&prepared.body));
+        let error = upload(&policy, &policy.client().unwrap(), prepared)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Uncertain: upload HTTP 503: down");
+        assert_eq!(*seen.lock().unwrap(), vec![file_hash(), body_hash]);
+    }
+
+    #[tokio::test]
+    async fn a_second_mismatch_is_refused_without_a_third_request() {
+        let (policy, seen) = reply_each(vec![(401, MISMATCH), (401, MISMATCH)]).await;
+        let error = upload(&policy, &policy.client().unwrap(), prepared(&policy))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, UploadError::Refused(_)), "{error}");
+        assert!(
+            error.to_string().contains("payload hash mismatch"),
+            "{error}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn other_401_is_refused_without_retry() {
+        let (policy, seen) = reply_each(vec![(401, "expired")]).await;
+        let error = upload(&policy, &policy.client().unwrap(), prepared(&policy))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Refused: upload HTTP 401: expired");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

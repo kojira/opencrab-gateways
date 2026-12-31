@@ -380,3 +380,65 @@ fn declarations_advertise_batch_users_and_npub() {
         "unfollow に mode は無い（既定はファイルの集合を外す）"
     );
 }
+
+/// 始まりと終わりを記録し、その間しばらく動いている偽 nostaro。
+fn slow_nostaro(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (bin, log) = (dir.join("fake-nostaro"), dir.join("order.log"));
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\necho start >> '{log}'\nsleep 0.2\necho end >> '{log}'\n",
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (bin, log)
+}
+
+#[tokio::test]
+async fn contact_list_edits_run_one_at_a_time() {
+    let _env = crate::ENV_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (bin, log) = slow_nostaro(dir.path());
+    let handler = NostrInvokeHandler::new(bin, dir.path().join("cfg.toml"), None, false);
+    let (one, many) = (
+        json!({"user": "22".repeat(32)}),
+        json!({"users": ["33".repeat(32)]}),
+    );
+    let (a, b, c) = tokio::join!(
+        handler.handle("c1", "b1", "follow", &one),
+        handler.handle("c2", "b1", "unfollow", &many),
+        handler.handle("c3", "b1", "follow", &many),
+    );
+    for out in [a, b, c] {
+        assert!(matches!(out, InvokeOutcome::Ok(_)));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "start\nend\n".repeat(3)
+    );
+}
+
+#[tokio::test]
+async fn waiting_for_another_edit_does_not_use_up_the_timeout() {
+    let _env = crate::ENV_LOCK.lock().await;
+    let fixture = Fixture::new();
+    let handler = Arc::new(fixture.handler);
+    let turn = handler.contact_list.lock().await;
+    let waiting = tokio::spawn({
+        let handler = handler.clone();
+        async move {
+            handler
+                .handle("c1", "b1", "follow", &json!({"user": "22".repeat(32)}))
+                .await
+        }
+    });
+    tokio::task::yield_now().await;
+    tokio::time::pause();
+    tokio::time::advance(OP_TIMEOUT * 2).await;
+    tokio::time::resume();
+    drop(turn);
+    assert!(matches!(waiting.await.unwrap(), InvokeOutcome::Ok(_)));
+}

@@ -223,6 +223,11 @@ pub struct NostrInvokeHandler {
     /// D-1118: search_notes が問い合わせる NIP-50 リレー（instance config の `search_relays`）。
     /// 空なら投稿用と同じ config のリレー。投稿用のリレーは NIP-50 に答えないことが多い。
     search_relays: Vec<String>,
+    /// D-1201: kind:3 を書き換えたら知らせる先（未接続なら None）。
+    follows: Option<Arc<crate::follows::FollowState>>,
+    /// D-1201: follow / unfollow / petname は kind:3 を読んで書き直す。同時に走ると片方の変更が
+    /// 消えるので、instance ごとに 1 つずつ実行する。
+    contact_list: tokio::sync::Mutex<()>,
 }
 
 impl NostrInvokeHandler {
@@ -242,7 +247,15 @@ impl NostrInvokeHandler {
             upload_policy: crate::share_yabu::UploadPolicy::default(),
             watches: None,
             search_relays: Vec::new(),
+            follows: None,
+            contact_list: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// D-1201: kind:3 の書き換えを待たずに反映する先を渡す。
+    pub fn with_follows(mut self, follows: Arc<crate::follows::FollowState>) -> Self {
+        self.follows = Some(follows);
+        self
     }
 
     /// D-1118: search_notes のリレー（空なら config のリレー）。

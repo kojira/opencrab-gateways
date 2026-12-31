@@ -106,6 +106,7 @@ pub fn spawn_instance(
         )
         .with_attachments(attachment_outbox_root, cfg.self_pubkey.clone())
         .with_watches(watches.clone())
+        .with_follows(follows.clone())
         .with_search_relays(&cfg.search_relays),
     );
     // D-1091: この binding のターンで `execute_shell` が起動する子へ渡す環境を宣言する。

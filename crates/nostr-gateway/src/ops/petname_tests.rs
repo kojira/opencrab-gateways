@@ -133,6 +133,34 @@ async fn petnames_are_set_with_one_invocation_and_applied_at_once() {
     assert_eq!(fixture.follows.petname(&bob), None);
 }
 
+/// core drops an empty optional argument (D-1150), so removing one petname needs its own flag.
+#[tokio::test]
+async fn remove_clears_the_petname_of_user() {
+    let _env = crate::ENV_LOCK.lock().await;
+    let alice = hex("11");
+    let reply = json!({
+        "published": true,
+        "changed": [{"hex": alice, "npub": npub(&alice), "petname": ""}],
+        "unchanged": [], "not_following": [],
+    });
+    for payload in [
+        json!({"user": alice, "remove": true}),
+        json!({"user": alice, "remove": true, "name": "", "users": []}),
+    ] {
+        let fixture = Fixture::new(&reply.to_string(), 0);
+        fixture
+            .follows
+            .apply_petnames([(alice.clone(), "ありす".to_string())]);
+        assert!(matches!(
+            fixture.petname(payload).await,
+            InvokeOutcome::Ok(_)
+        ));
+        let file: Value = serde_json::from_str(&fixture.recorded("file").unwrap()).unwrap();
+        assert_eq!(file, json!({"users": [{"hex": alice, "petname": ""}]}));
+        assert_eq!(fixture.follows.petname(&alice), None);
+    }
+}
+
 #[tokio::test]
 async fn one_bad_entry_rejects_everything_before_nostaro_runs() {
     let _env = crate::ENV_LOCK.lock().await;
@@ -145,6 +173,11 @@ async fn one_bad_entry_rejects_everything_before_nostaro_runs() {
         json!({"name": "alice"}),
         json!({"user": hex("11")}),
         json!({"user": hex("11"), "name": null}),
+        json!({"user": hex("11"), "remove": false}),
+        json!({"user": hex("11"), "remove": "true"}),
+        json!({"user": hex("11"), "remove": true, "name": "alice"}),
+        json!({"remove": true}),
+        json!({"remove": true, "users": [good]}),
         json!({"user": hex("11"), "name": " \u{200B}\n"}),
         json!({"user": "u2", "name": "alice"}),
         json!({"user": 2, "name": "alice"}),

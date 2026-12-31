@@ -63,7 +63,7 @@ watch の有効フィルタは `filter_json`。アンカー `beyond_self` は wa
 
 petname は自分のフォローリスト（kind:3）に載せる、フォロー中の相手への呼び名。公開され、誰でも見られる。フォローを外すと消える。
 
-- 能力 `petname`（許可する相手・dispatch・effect は `follow` と同じ）: `user`（u番号 / npub / nprofile / hex）と `name`、または `users: [{user, name}]`（最大 100 件。中の `user` に u番号は使えない）。`name` が空文字なら削除。全件を検証してから `nostaro petname set --from-file <0600 の一時ファイル>` を 1 回だけ起こす。結果は `published` / `changed` / `unchanged` / `not_following`。nostaro の非ゼロ・timeout・読めない結果は `Indeterminate`。
+- 能力 `petname`（許可する相手・dispatch・effect は `follow` と同じ）: `user`（u番号 / npub / nprofile / hex）と `name`、または `users: [{user, name}]`（最大 100 件。中の `user` に u番号は使えない）。削除は、`user` なら `remove: true`（core は任意の引数の空文字を落とすので `name: ""` は届かない）、`users` の中なら `name` を空文字にする。全件を検証してから `nostaro petname set --from-file <0600 の一時ファイル>` を 1 回だけ起こす。結果は `published` / `changed` / `unchanged` / `not_following`。nostaro の非ゼロ・timeout・読めない結果は `Indeterminate`。
 - `follow` / `unfollow` / `petname` は kind:3 を読んで書き直すので、instance ごとに 1 つずつ実行する。順番待ちは各実行の timeout に含めない。
 - petname は `nostaro following` の定期取得（300 秒ごと）で得て、取得に失敗したら前の値を残す。上の 3 つの能力が公開したかもしれないときは、返事を待たせずに取り直す。`petname` の結果はその場で反映する。
 - said の `author_label`: petname → watch JSON の `author_name` → なし。`author_name` は `author_name_max_chars` 文字で切って「…」を付ける。切ってから、改行・制御・不可視・双方向制御の文字と前後の空白を除く（先に除くと、長い空白の後ろに仕込まれた文が出てくる）。petname は設定では切らない。どちらも core の上限 100 文字に収め、何も残らなければ名前なしで送る。

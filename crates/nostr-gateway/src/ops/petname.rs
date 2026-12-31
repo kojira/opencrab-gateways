@@ -12,16 +12,17 @@ use crate::author_name::one_line;
 use crate::follow_targets::{TargetFile, MAX_TARGETS};
 use crate::refs::{npub, user_hex};
 
-pub(super) const DESCRIPTION: &str = "フォロー中の相手に、自分用の呼び名（petname）を付ける・変える・消す。付けた名前は、以後タイムラインと会話でその人の名前として見える（本人の表示名より優先）。1人だけなら user に会話の u番号か npub、name に呼び名を渡す。name を空文字にすると消える。複数まとめてなら users に配列で渡す。例: users=[{\"user\":\"npub1...\",\"name\":\"ありす\"}]。まとめて渡せばフォローリスト(kind:3)の公開は1回だけ。呼び名はフォローリストに載って公開され、誰でも見られるので、見られて困ることは書かない。フォローしていない相手には付けられず、フォローを外すと呼び名も消える。結果は changed（付いた・変わった人。消した人は petname が空文字）、unchanged（もともと同じ）、not_following（フォローしていないので付かなかった人）。";
+pub(super) const DESCRIPTION: &str = "フォロー中の相手に、自分用の呼び名（petname）を付ける・変える・消す。付けた名前は、以後タイムラインと会話でその人の名前として見える（本人の表示名より優先）。1人だけなら user に会話の u番号か npub、name に呼び名を渡す。消すときは name の代わりに remove=true を渡す。複数まとめてなら users に配列で渡す。例: users=[{\"user\":\"npub1...\",\"name\":\"ありす\"}]（この中では name を空文字にすると消える）。まとめて渡せばフォローリスト(kind:3)の公開は1回だけ。呼び名はフォローリストに載って公開され、誰でも見られるので、見られて困ることは書かない。フォローしていない相手には付けられず、フォローを外すと呼び名も消える。結果は changed（付いた・変わった人。消した人は petname が空文字）、unchanged（もともと同じ）、not_following（フォローしていないので付かなかった人）。";
 
 pub(super) fn input_schema() -> Value {
     json!({"type": "object", "properties": {
         "user": {
             "type": "string",
-            "description": "1人だけ指定するときの相手（会話の u番号、または npub / nprofile / 64桁hex）。name も渡す。",
+            "description": "1人だけ指定するときの相手（会話の u番号、または npub / nprofile / 64桁hex）。name か remove=true も渡す。",
             "x-opencrab-short-ref": true
         },
-        "name": {"type": "string", "description": "user に付ける呼び名。空文字で削除。"},
+        "name": {"type": "string", "description": "user に付ける呼び名。"},
+        "remove": {"type": "boolean", "description": "true で user の呼び名を消す（name とは同時に使えない）。users には効かない。"},
         "users": {
             "type": "array",
             "items": {"type": "object", "required": ["user", "name"], "properties": {
@@ -42,7 +43,7 @@ fn parse_entry(user: &str, name: &Value) -> Result<Petname, &'static str> {
     )?;
     let name = name
         .as_str()
-        .ok_or("name は文字列で指定してください（消すときは空文字）")?;
+        .ok_or("name は文字列で指定してください（1人の呼び名を消すときは remove=true）")?;
     if name.is_empty() {
         return Ok((hex, String::new()));
     }
@@ -51,16 +52,29 @@ fn parse_entry(user: &str, name: &Value) -> Result<Petname, &'static str> {
     Ok((hex, name))
 }
 
+/// 最上位の `name` / `remove` が表す名前。core は任意の引数の空文字を「渡していない」とみなして
+/// 落とすので（D-1150）、最上位の削除は空文字では届かない。名前の渡し忘れを削除と読み替えない。
+fn top_level_name(payload: &Value) -> Result<Value, &'static str> {
+    let named = payload["name"].as_str().is_some_and(|n| !n.is_empty());
+    match &payload["remove"] {
+        Value::Bool(true) if named => Err("name と remove=true は同時に指定できません"),
+        Value::Bool(true) => Ok(Value::String(String::new())),
+        Value::Null | Value::Bool(false) => Ok(payload["name"].clone()),
+        _ => Err("remove は true か false で指定してください"),
+    }
+}
+
 /// payload を全件検証する。`user` → `users` の順。
 fn parse_petnames(payload: &Value) -> Result<Vec<Petname>, &'static str> {
     let mut entries = Vec::new();
+    let name = top_level_name(payload)?;
     match &payload["user"] {
         Value::String(user) if !user.trim().is_empty() => {
-            entries.push(parse_entry(user, &payload["name"])?);
+            entries.push(parse_entry(user, &name)?);
         }
         Value::Null | Value::String(_) => {
-            if payload["name"].as_str().is_some_and(|n| !n.is_empty()) {
-                return Err("name を付ける相手の user がありません");
+            if !name.is_null() && (name != "" || payload["remove"] == true) {
+                return Err("name か remove の相手の user がありません");
             }
         }
         _ => return Err("user は文字列で指定してください"),

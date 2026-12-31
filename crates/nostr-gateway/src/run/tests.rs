@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{InstanceConfig, WatchFilter, WatchPlacement};
+use crate::config::{AccessConfig, InstanceConfig, WatchFilter, WatchPlacement};
 use crate::map::Lane;
 use crate::watch::plan_watch_args;
 use crate::watch_store::WatchSetting;

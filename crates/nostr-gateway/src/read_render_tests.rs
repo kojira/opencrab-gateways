@@ -205,3 +205,48 @@ fn a_thread_is_parents_then_the_note_then_indented_replies() {
         "{text}"
     );
 }
+
+#[test]
+fn a_petname_replaces_the_name_the_author_chose_everywhere() {
+    let mut listing = timeline_doc();
+    listing["profiles"][ALICE]["petname"] = json!("ありす\n\u{202E}さん");
+    // kind:0 が無い人にも petname だけで名前が付く。
+    listing["profiles"][BOB] = json!({"name": null, "display_name": null, "petname": "ぼぶ"});
+    let alice = format!("ありすさん ({}) ", crate::refs::npub(ALICE));
+    let bob = format!("ぼぶ ({}) ", crate::refs::npub(BOB));
+    let text = listing_result(&listing, "notes", 2)["notes"].to_string();
+    assert!(text.contains(&alice) && text.contains(&bob), "{text}");
+    assert!(!text.contains("Alice"), "本人の表示名は出さない: {text}");
+
+    let mut note = get_doc();
+    note["profiles"] = listing["profiles"].clone();
+    let resolved = resolve_event_result(&note).unwrap();
+    assert!(resolved["post"].as_str().unwrap().starts_with(&alice));
+    assert!(resolved["referenced"].as_str().unwrap().contains(&bob));
+
+    let thread = json!({"events": note["events"], "profiles": listing["profiles"]});
+    let text = thread_result(&thread).unwrap()["notes"].to_string();
+    assert!(text.contains(&alice), "{text}");
+
+    // 見える文字の無い petname は無いのと同じ。
+    listing["profiles"][ALICE]["petname"] = json!("\u{200B} ");
+    let text = listing_result(&listing, "notes", 2)["notes"].to_string();
+    assert!(text.contains("Alice ("), "{text}");
+}
+
+#[test]
+fn resolve_of_a_user_takes_the_petname_only_from_the_top_of_the_document() {
+    let mut doc = json!({
+        "hex": ALICE,
+        "petname": " ありす\n",
+        "metadata": {"name": "alice", "petname": "偽の呼び名"},
+    });
+    let result = resolve_user_result(&doc);
+    assert_eq!(result["petname"], "ありす");
+    assert_eq!(result["name"], "alice");
+    doc.as_object_mut().unwrap().remove("petname");
+    assert!(resolve_user_result(&doc).get("petname").is_none());
+    // kind:0 が無くても petname は出る。
+    let no_profile = json!({"hex": ALICE, "petname": "ありす", "metadata": null});
+    assert_eq!(resolve_user_result(&no_profile)["petname"], "ありす");
+}

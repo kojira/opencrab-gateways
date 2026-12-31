@@ -7,6 +7,7 @@
 use serde_json::{json, Value};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::author_name::one_line;
 use crate::map::{image_urls, WatchEvent};
 use crate::refs::{note_id, npub, quoted_event_ids};
 
@@ -27,14 +28,13 @@ impl<'a> Extras<'a> {
         }
     }
 
-    /// 作者の表示: 表示名（なければ name）と npub。
+    /// 作者の表示: 自分が付けた petname → display_name → name の順で最初にある名前と npub。
     fn author(&self, pubkey: &str) -> String {
         let profile = &self.profiles[pubkey];
-        let name = [&profile["display_name"], &profile["name"]]
+        let name = ["petname", "display_name", "name"]
             .into_iter()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .find(|name| !name.is_empty());
+            .filter_map(|key| profile[key].as_str())
+            .find_map(one_line);
         match name {
             Some(name) => format!("{name} ({})", npub(pubkey)),
             None => npub(pubkey),
@@ -255,19 +255,25 @@ pub(crate) fn resolve_event_result(document: &Value) -> Option<Value> {
     Some(out)
 }
 
-/// resolve（ユーザー）の結果: npub と kind:0 の各項目。
+/// resolve（ユーザー）の結果: npub、自分が付けた petname、kind:0 の各項目。
+///
+/// petname は nostaro が文書の一番上に置いたものだけ。kind:0 は相手が書くので、その中の
+/// `petname` は出さない（自分が付けた名前に見えてしまう）。
 pub(crate) fn resolve_user_result(document: &Value) -> Value {
     let hex = document["hex"].as_str().unwrap_or_default();
     let mut out = json!({"npub": npub(hex), "hex": hex});
     match document["metadata"].as_object() {
         Some(fields) => {
             for (key, value) in fields {
-                if !value.is_null() {
+                if !value.is_null() && key != "petname" {
                     out[key] = value.clone();
                 }
             }
         }
         None => out["profile"] = json!("プロフィール(kind:0)が見つからない"),
+    }
+    if let Some(petname) = document["petname"].as_str().and_then(one_line) {
+        out["petname"] = json!(petname);
     }
     out
 }

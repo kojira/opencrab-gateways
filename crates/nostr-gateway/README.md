@@ -31,7 +31,7 @@ nostr-gateway settings /path/to/daemon.json 0.0.0.0:8794
 
 ## placement
 
-`http_bind` は置かない。`core_socket` は絶対 path。`nostaro_bin` は nonempty。instance ごとに UDS 1 本。instance は `instance_id` / `agent_id` / `address`（core の session key）/ `config_b64`（gateway だけが読む設定。core には送らない）。canonical config は relays / filter / self_pubkey / `name` / watches / access と optional `delivery_mode` / `search_relays`（`search_notes` が問い合わせる NIP-50 リレー。空なら relays。投稿用のリレーは NIP-50 に答えないことが多いので、検索を使うなら検索対応のリレーを入れる）。`name` は必須（空なら fail-loud）。秘密を含めない。
+`http_bind` は置かない。`core_socket` は絶対 path。`nostaro_bin` は nonempty。instance ごとに UDS 1 本。instance は `instance_id` / `agent_id` / `address`（core の session key）/ `config_b64`（gateway だけが読む設定。core には送らない）。canonical config は relays / filter / self_pubkey / `name` / watches / access と optional `delivery_mode` / `search_relays`（`search_notes` が問い合わせる NIP-50 リレー。空なら relays。投稿用のリレーは NIP-50 に答えないことが多いので、検索を使うなら検索対応のリレーを入れる）/ `author_name_max_chars`（会話の発言者名に使う、相手が名乗る名前の最大文字数。省略時 30、1〜100、範囲外は設定エラー）。`name` は必須（空なら fail-loud）。秘密を含めない。
 
 default(メンション)車線は常設。watch は追加車線。同じ `address` の binding 1 枚を共有する。
 メンション車線の nostaro argv は `--match=any` に加え、instance config の `name` を `--keyword`、`self_pubkey` を `--npub`（p タグ対象）として付ける。kind は 1 と 7。hex pubkey の keyword は付けない（本文 substring にならない）。`--no-mention-only` は付けない。条件ゼロの空網にはしない。この車線の said は `route=immediate`（束ね待ちしない）。`beyond_self` は false。
@@ -54,10 +54,19 @@ watch の有効フィルタは `filter_json`。アンカー `beyond_self` は wa
 `resolve` / `read_author_notes` / `read_timeline` / `read_thread` / `search_notes`。すべて `dispatch=inline`・`effect=read_only` で、結果は同じターンで返る。
 
 - 参照の解釈は `refs.rs` の 1 か所。会話の短縮参照（core が origin / hex へ解決）に加え、`note1` / `nevent1` / `npub` / `nprofile`、その `nostr:` URI、64 桁 hex を受ける。`reply` / `reaction` / `repost` の `event`、`say` の `user` も同じ解釈で、read_* が返す `note1…` をそのまま渡せる。
-- nostaro を `--out <tmp> --out-format json` で起こし（`timeline --author` / `timeline --follows-only` / `search --relay` / `get --with-refs` / `get --ancestors --replies` / `profile show`、件数・名前は `--with-counts` / `--with-names`）、JSON を `read_render.rs` で短い本文にする: 作者（表示名と npub）・時刻(UTC)・返信/リポスト/リアクション数・本文（一覧は 150 書記素で切る。resolve と read_thread は全文）・画像 URL・`note1…`。
+- nostaro を `--out <tmp> --out-format json` で起こし（`timeline --author` / `timeline --follows-only` / `search --relay` / `get --with-refs` / `get --ancestors --replies` / `profile show`、件数・名前は `--with-counts` / `--with-names`）、JSON を `read_render.rs` で短い本文にする: 作者（petname → display_name → name の順で最初にある名前と npub）・時刻(UTC)・返信/リポスト/リアクション数・本文（一覧は 150 書記素で切る。resolve と read_thread は全文）・画像 URL・`note1…`。
 - 既定 limit 8・最大 100。`next_cursor` は満杯のページの最も古い `created_at - 1`（nostaro の `--until`）。満杯でなければ空。
-- `resolve` は投稿なら返信先・スレッドの最初・引用（`q` タグと本文の `nostr:note…` / `nostr:nevent…`）を id 付きで返し、ユーザーなら kind:0 の各項目を返す。64 桁 hex は投稿を先に探し、無ければ pubkey として読む。
+- `resolve` は投稿なら返信先・スレッドの最初・引用（`q` タグと本文の `nostr:note…` / `nostr:nevent…`）を id 付きで返し、ユーザーなら自分が付けた `petname`（あれば）と kind:0 の各項目を返す（kind:0 の中の `petname` は相手が書いたものなので出さない）。64 桁 hex は投稿を先に探し、無ければ pubkey として読む。
 - 失敗（nostaro の非ゼロ・timeout・見つからない）は副作用が無いので `Rejected`。
+
+### petname と発言者名（D-1201）
+
+petname は自分のフォローリスト（kind:3）に載せる、フォロー中の相手への呼び名。公開され、誰でも見られる。フォローを外すと消える。
+
+- 能力 `petname`（許可する相手・dispatch・effect は `follow` と同じ）: `user`（u番号 / npub / nprofile / hex）と `name`、または `users: [{user, name}]`（最大 100 件。中の `user` に u番号は使えない）。`name` が空文字なら削除。全件を検証してから `nostaro petname set --from-file <0600 の一時ファイル>` を 1 回だけ起こす。結果は `published` / `changed` / `unchanged` / `not_following`。nostaro の非ゼロ・timeout・読めない結果は `Indeterminate`。
+- `follow` / `unfollow` / `petname` は kind:3 を読んで書き直すので、instance ごとに 1 つずつ実行する。順番待ちは各実行の timeout に含めない。
+- petname は `nostaro following` の定期取得（300 秒ごと）で得て、取得に失敗したら前の値を残す。上の 3 つの能力が公開したかもしれないときは、返事を待たせずに取り直す。`petname` の結果はその場で反映する。
+- said の `author_label`: petname → watch JSON の `author_name` → なし。`author_name` は `author_name_max_chars` 文字で切って「…」を付ける。切ってから、改行・制御・不可視・双方向制御の文字と前後の空白を除く（先に除くと、長い空白の後ろに仕込まれた文が出てくる）。petname は設定では切らない。どちらも core の上限 100 文字に収め、何も残らなければ名前なしで送る。
 
 ## 写像
 
@@ -87,7 +96,7 @@ watch の有効フィルタは `filter_json`。アンカー `beyond_self` は wa
 |---|---|---|
 | `GET /` | 画面 | – |
 | `GET /api/instances` | 全 instance の設定とアクセス（秘密なし） | `list` + `get` |
-| `POST /api/instances/{id}/config` | `{relays, name, filter}`。`self_pubkey` は保持 | `set_config` |
+| `POST /api/instances/{id}/config` | `{relays, name, filter, search_relays?, author_name_max_chars?}`。省いた `?` の項目と `self_pubkey` は保持 | `set_config` |
 | `POST /api/instances/{id}/access` | `{owner, trusted_users, followees, co_agents}`。hex / npub / nprofile を hex に正規化 | `set_access` |
 | `POST /api/instances/{id}/key` | `{nsec}`（書き込み専用。`self_pubkey` を同じ世代で更新） | `set_key` |
 | `POST /api/instances/{id}/generate-key` | `{prefix, overwrite: true}`。`nostaro vanity --json` で生成し、停止状態で保存 | `generate_key` |

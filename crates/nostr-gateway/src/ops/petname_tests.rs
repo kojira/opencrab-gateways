@@ -32,7 +32,7 @@ impl Fixture {
         )
         .unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let follows = Arc::new(FollowState::new(AccessConfig::default()));
+        let follows = Arc::new(FollowState::new(AccessConfig::default(), 30));
         let handler = NostrInvokeHandler::new(bin, dir.path().join("cfg.toml"), None, false)
             .with_follows(follows.clone());
         Self {

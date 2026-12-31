@@ -63,10 +63,11 @@ th, td { border: 1px solid var(--line); padding: .4rem .5rem; text-align: left; 
 <div class="inline"><span id="enabled-label"></span>
   <span><button id="enable">起動</button><button id="disable">停止</button></span></div>
 
-<h2>基本（relays・search_relays・name・filter）</h2>
+<h2>基本（relays・search_relays・name・author_name_max_chars・filter）</h2>
 <label>relays（1 行に 1 つ、ws:// か wss://）<textarea id="relays"></textarea></label>
 <label>search_relays（search_notes で使う NIP-50 リレー。1 行に 1 つ。空なら relays を使う）<textarea id="search-relays"></textarea></label>
 <label>name（エージェントの表示名。メンションの検出に使う）<input id="name" type="text"></label>
+<label>author_name_max_chars（会話に出す発言者の表示名の最大文字数。1〜100。自分が付けた petname は切らない）<input id="author-name-max-chars" type="number" min="1" max="100"></label>
 <label>filter.authors（カンマ区切り）<input id="filter-authors" type="text"></label>
 <label>filter.keywords（カンマ区切り）<input id="filter-keywords" type="text"></label>
 <label>filter.kinds（カンマ区切り）<input id="filter-kinds" type="text"></label>
@@ -150,6 +151,7 @@ function show() {
   $('relays').value = (i.settings.relays || []).join('\n');
   $('search-relays').value = (i.settings.search_relays || []).join('\n');
   $('name').value = i.settings.name || '';
+  $('author-name-max-chars').value = i.settings.author_name_max_chars;
   const f = i.settings.filter || {};
   $('filter-authors').value = (f.authors || []).join(', ');
   $('filter-keywords').value = (f.keywords || []).join(', ');
@@ -202,6 +204,7 @@ $('enable').onclick = () => run(() => call(base() + '/enabled', { enabled: true 
 $('disable').onclick = () => run(() => call(base() + '/enabled', { enabled: false }), '停止しました');
 $('save-config').onclick = () => run(() => call(base() + '/config', {
   relays: lines($('relays').value), search_relays: lines($('search-relays').value), name: $('name').value,
+  author_name_max_chars: Number($('author-name-max-chars').value),
   filter: { authors: csv($('filter-authors').value), keywords: csv($('filter-keywords').value), kinds: ints($('filter-kinds').value) },
 }), '基本を保存しました');
 $('save-access').onclick = () => run(() => {

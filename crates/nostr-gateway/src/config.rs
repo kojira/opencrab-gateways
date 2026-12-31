@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::author_name::MAX_LABEL_CHARS;
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Placement {
     pub core_socket: String,
@@ -41,6 +43,23 @@ pub struct InstanceConfig {
     /// D-1118: search_notes が問い合わせる NIP-50 リレー。空なら relays。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub search_relays: Vec<String>,
+    /// D-1201: 会話の発言者名に使う、相手が名乗る名前の最大文字数。
+    #[serde(
+        default = "default_author_name_max_chars",
+        skip_serializing_if = "is_default_author_name_max_chars"
+    )]
+    pub author_name_max_chars: usize,
+}
+
+/// 相手が名乗る名前の最大文字数。省略時はこの値。
+pub const DEFAULT_AUTHOR_NAME_MAX_CHARS: usize = 30;
+
+fn default_author_name_max_chars() -> usize {
+    DEFAULT_AUTHOR_NAME_MAX_CHARS
+}
+
+fn is_default_author_name_max_chars(value: &usize) -> bool {
+    *value == DEFAULT_AUTHOR_NAME_MAX_CHARS
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -217,6 +236,9 @@ fn validate_instance_config(cfg: &InstanceConfig) -> anyhow::Result<()> {
             "access must contain at least one owner, trusted_user, followee, or co_agent"
         );
     }
+    if !(1..=MAX_LABEL_CHARS).contains(&cfg.author_name_max_chars) {
+        anyhow::bail!("author_name_max_chars must be between 1 and {MAX_LABEL_CHARS}");
+    }
     for watch in &cfg.watches {
         if watch.interval_secs <= 0 {
             anyhow::bail!(
@@ -314,6 +336,25 @@ mod tests {
                 ..AccessConfig::default()
             },
             search_relays: vec![],
+            author_name_max_chars: DEFAULT_AUTHOR_NAME_MAX_CHARS,
+        }
+    }
+
+    #[test]
+    fn author_name_max_chars_has_a_range_and_the_default_is_not_written() {
+        let mut raw = serde_json::to_value(sample_config()).unwrap();
+        assert!(raw.get("author_name_max_chars").is_none());
+        let parse = |raw: &serde_json::Value| {
+            parse_instance_config(raw.to_string().as_bytes()).map(|cfg| cfg.author_name_max_chars)
+        };
+        assert_eq!(parse(&raw).unwrap(), 30);
+        for ok in [1, 100] {
+            raw["author_name_max_chars"] = ok.into();
+            assert_eq!(parse(&raw).unwrap(), ok);
+        }
+        for bad in [0, -1, 101] {
+            raw["author_name_max_chars"] = bad.into();
+            assert!(parse(&raw).is_err(), "{bad}");
         }
     }
 

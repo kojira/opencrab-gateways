@@ -15,6 +15,7 @@ use opencrab_gate_client::wire::SaidCaller;
 use tokio::process::Command;
 use tokio::sync::Notify;
 
+use crate::author_name::{label, MAX_LABEL_CHARS};
 use crate::config::AccessConfig;
 use crate::map::{normalize_author_id, WatchEvent};
 use crate::secret::SECRET_ENV;
@@ -42,10 +43,11 @@ struct Followed {
 pub struct FollowState {
     current: RwLock<Followed>,
     refresh: Notify,
+    author_name_max_chars: usize,
 }
 
 impl FollowState {
-    pub fn new(base: AccessConfig) -> Self {
+    pub fn new(base: AccessConfig, author_name_max_chars: usize) -> Self {
         Self {
             current: RwLock::new(Followed {
                 access: base,
@@ -53,12 +55,21 @@ impl FollowState {
                 edits: 0,
             }),
             refresh: Notify::new(),
+            author_name_max_chars,
         }
     }
 
     /// 今の access での受信の許可判定。
     pub fn admit(&self, event: &WatchEvent, self_pubkey: &str) -> Option<SaidCaller> {
         crate::admission::admit(event, self_pubkey, &self.read().access)
+    }
+
+    /// 会話の発言者名: 自分が付けた petname → 相手が名乗る名前。使える名前が無ければ None。
+    pub fn author_label(&self, event: &WatchEvent) -> Option<String> {
+        normalize_author_id(&event.pubkey)
+            .and_then(|pubkey| self.petname(&pubkey))
+            .and_then(|petname| label(&petname, MAX_LABEL_CHARS))
+            .or_else(|| label(event.author_name.as_deref()?, self.author_name_max_chars))
     }
 
     /// `pubkey` は小文字 64 桁 hex。
@@ -251,6 +262,7 @@ mod tests {
             content: "のすたろう".into(),
             tags: vec![],
             channel: None,
+            author_name: None,
         }
     }
 
@@ -276,7 +288,7 @@ mod tests {
             owner: vec![owner.clone()],
             ..Default::default()
         };
-        let shared = FollowState::new(base.clone());
+        let shared = FollowState::new(base.clone(), 30);
         assert_eq!(shared.admit(&event(&followed), &self_key), None);
 
         let dir = tempfile::tempdir().unwrap();
@@ -341,7 +353,7 @@ mod tests {
                 dir.path().join("runs").display()
             ),
         );
-        let follows = Arc::new(FollowState::new(AccessConfig::default()));
+        let follows = Arc::new(FollowState::new(AccessConfig::default(), 30));
         let refresher = spawn_refresher(
             follows.clone(),
             AccessConfig::default(),
@@ -369,9 +381,26 @@ mod tests {
     }
 
     #[test]
+    fn the_author_label_is_the_petname_then_the_name_the_author_chose() {
+        let author = "33".repeat(32);
+        let follows = FollowState::new(AccessConfig::default(), 5);
+        let mut event = event(&author.to_uppercase());
+        assert_eq!(follows.author_label(&event), None);
+        event.author_name = Some("alice in wonderland".into());
+        assert_eq!(follows.author_label(&event).as_deref(), Some("alice…"));
+        // petname は設定の長さでは切らない。
+        follows.apply_petnames([(author.clone(), "ありすさんです".to_string())]);
+        let label = follows.author_label(&event);
+        assert_eq!(label.as_deref(), Some("ありすさんです"));
+        // 使えない petname は無いのと同じ。
+        follows.apply_petnames([(author, "\u{200B}\n".to_string())]);
+        assert_eq!(follows.author_label(&event).as_deref(), Some("alice…"));
+    }
+
+    #[test]
     fn a_list_fetched_before_an_edit_does_not_undo_it() {
         let base = AccessConfig::default();
-        let follows = FollowState::new(base.clone());
+        let follows = FollowState::new(base.clone(), 30);
         let hex = "33".repeat(32);
         let list = |petname: &str| FollowList {
             followees: BTreeSet::from([hex.clone()]),

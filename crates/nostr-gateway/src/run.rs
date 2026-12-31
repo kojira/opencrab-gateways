@@ -96,7 +96,10 @@ pub fn spawn_instance(
         &cfg.watches,
     )?;
     // フォローリスト由来の状態。取得する側と、kind:3 を書き換える op が共有する。
-    let follows = Arc::new(FollowState::new(cfg.access.clone()));
+    let follows = Arc::new(FollowState::new(
+        cfg.access.clone(),
+        cfg.author_name_max_chars,
+    ));
     let invoke_handler: Arc<dyn opencrab_gate_client::InvokeHandler> = Arc::new(
         crate::ops::NostrInvokeHandler::new(
             nostaro_bin.clone(),
@@ -497,7 +500,7 @@ async fn send_mapped(
             address,
             &mapped.origin,
             &mapped.author_id,
-            None,
+            follows.author_label(event).as_deref(),
             &context,
             &mapped.text,
             &mapped.attachments,

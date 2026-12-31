@@ -277,6 +277,7 @@ mod tests {
             delivery_mode: None,
             access: crate::config::AccessConfig::default(),
             search_relays: vec![],
+            author_name_max_chars: crate::config::DEFAULT_AUTHOR_NAME_MAX_CHARS,
         };
         let args = plan_mention_lane_args(&cfg.relays, &cfg);
         assert_eq!(args[0], "watch");
@@ -316,6 +317,7 @@ mod tests {
             delivery_mode: None,
             access: crate::config::AccessConfig::default(),
             search_relays: vec![],
+            author_name_max_chars: crate::config::DEFAULT_AUTHOR_NAME_MAX_CHARS,
         };
         let args = plan_mention_lane_args(&cfg.relays, &cfg);
         assert!(

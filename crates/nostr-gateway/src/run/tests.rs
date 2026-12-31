@@ -40,6 +40,7 @@ fn watches_present_still_spawns_mention_keyword_lane() {
         delivery_mode: None,
         access: AccessConfig::default(),
         search_relays: vec![],
+        author_name_max_chars: crate::config::DEFAULT_AUTHOR_NAME_MAX_CHARS,
     };
     let watched = vec![WatchSetting {
         id: 3,
@@ -133,6 +134,7 @@ fn watch_event(kind: u32, tags: Vec<Vec<String>>) -> WatchEvent {
         content: "hi".into(),
         tags,
         channel: None,
+        author_name: None,
     }
 }
 
@@ -231,6 +233,7 @@ fn timeline_event(n: u8, created_at: i64) -> WatchEvent {
         content: format!("e{n}"),
         tags: vec![],
         channel: None,
+        author_name: None,
     }
 }
 

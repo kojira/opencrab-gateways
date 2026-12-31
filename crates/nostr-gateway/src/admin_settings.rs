@@ -14,7 +14,7 @@
 //! reconcile tick. Keys are write-only: no response carries a secret.
 
 use crate::admin::Request;
-use crate::config::{decode_config_b64, AccessConfig, WatchFilter};
+use crate::config::{decode_config_b64, AccessConfig, WatchFilter, DEFAULT_AUTHOR_NAME_MAX_CHARS};
 use crate::follow_targets::canonical_hex;
 use crate::secret_store::MASTER_KEY_LEN;
 use crate::store::{InstanceRow, NostrStore};
@@ -54,6 +54,10 @@ pub(crate) fn get(row: &InstanceRow) -> Result<Value> {
     value["settings"] = json!({
         "relays": pick("relays"),
         "search_relays": config.get("search_relays").cloned().unwrap_or_else(|| json!([])),
+        "author_name_max_chars": config
+            .get("author_name_max_chars")
+            .cloned()
+            .unwrap_or_else(|| json!(DEFAULT_AUTHOR_NAME_MAX_CHARS)),
         "name": pick("name"),
         "self_pubkey": pick("self_pubkey"),
         "filter": config.get("filter").cloned().unwrap_or_else(|| json!({})),
@@ -74,6 +78,9 @@ struct ConfigEdit {
     /// NIP-50 relays for `search_notes`. Missing keeps the stored value; empty clears it.
     #[serde(default)]
     search_relays: Option<Vec<String>>,
+    /// Longest author name shown in the conversation. Missing keeps the stored value.
+    #[serde(default)]
+    author_name_max_chars: Option<usize>,
 }
 
 fn relay_urls(raw: &[String]) -> Result<Vec<String>> {
@@ -97,9 +104,10 @@ pub(crate) fn set_config(
     row: &InstanceRow,
     request: &Request,
 ) -> Result<Value> {
-    let edit: ConfigEdit =
-        serde_json::from_value(request.settings.clone().context("settings required")?)
-            .context("settings must be {relays, name, filter, search_relays?}")?;
+    let edit: ConfigEdit = serde_json::from_value(
+        request.settings.clone().context("settings required")?,
+    )
+    .context("settings must be {relays, name, filter, search_relays?, author_name_max_chars?}")?;
     let relays = relay_urls(&edit.relays)?;
     let mut config = stored_config(row)?;
     config.insert("relays".into(), json!(relays));
@@ -109,6 +117,15 @@ pub(crate) fn set_config(
             config.remove("search_relays");
         } else {
             config.insert("search_relays".into(), json!(search));
+        }
+    }
+    match edit.author_name_max_chars {
+        None => {}
+        Some(DEFAULT_AUTHOR_NAME_MAX_CHARS) => {
+            config.remove("author_name_max_chars");
+        }
+        Some(max_chars) => {
+            config.insert("author_name_max_chars".into(), json!(max_chars));
         }
     }
     config.insert("name".into(), json!(edit.name.trim()));

@@ -12,9 +12,9 @@ use opencrab_gate_client::client::{InstanceClient, LiveEvent, PostRefuse, SaidOu
 use opencrab_gate_client::wire::{LiveInboundScope, SaidContext};
 use opencrab_gate_client::{FinalDelivery, RuntimeCapabilities, SayPolicy};
 
-use crate::config::{parse_instance_config, AccessConfig, InstancePlacement};
+use crate::config::{parse_instance_config, InstancePlacement};
 use crate::dedup::SeenEvents;
-use crate::follows::SharedAccess;
+use crate::follows::FollowState;
 use crate::harness::HarnessOverrides;
 use crate::map::{
     bundle_id, classify_route, map_event, normalize_author_id, parse_watch_line, BundlePlace, Lane,
@@ -82,7 +82,7 @@ pub fn spawn_instance(
         )
     })?;
     // DI 能力宣言（§9.2）と invoke handler を hello に載せて接続する。invoke は nostaro CLI 実行へ
-    // 写す（reply/reaction/repost/follow/unfollow/kind0/upload と読む op）。秘密鍵は env 注入のみ。
+    // 写す（reply/reaction/repost/follow/unfollow/petname/kind0/upload と読む op）。秘密鍵は env 注入のみ。
     // Nostr は単一契約: 本文だけなら通常配送し、指定投稿への操作が必要な時だけ tool を使う。
     let (operations, runtime_capabilities) = runtime_contract(
         attachment_outbox_root
@@ -95,6 +95,11 @@ pub fn spawn_instance(
         crate::watch_store::store_path(&post_config, &place.instance_id),
         &cfg.watches,
     )?;
+    // フォローリスト由来の状態。取得する側と、kind:3 を書き換える op が共有する。
+    let follows = Arc::new(FollowState::new(
+        cfg.access.clone(),
+        cfg.author_name_max_chars,
+    ));
     let invoke_handler: Arc<dyn opencrab_gate_client::InvokeHandler> = Arc::new(
         crate::ops::NostrInvokeHandler::new(
             nostaro_bin.clone(),
@@ -104,6 +109,7 @@ pub fn spawn_instance(
         )
         .with_attachments(attachment_outbox_root, cfg.self_pubkey.clone())
         .with_watches(watches.clone())
+        .with_follows(follows.clone())
         .with_search_relays(&cfg.search_relays),
     );
     // D-1091: この binding のターンで `execute_shell` が起動する子へ渡す環境を宣言する。
@@ -151,6 +157,7 @@ pub fn spawn_instance(
         client.clone(),
         place.address.clone(),
         cfg,
+        follows,
         watches,
         secret,
         nostaro_bin,
@@ -246,17 +253,13 @@ async fn wait_until_disconnected(client: &InstanceClient) {
     }
 }
 
-fn snapshot(access: &SharedAccess) -> AccessConfig {
-    access.read().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn handle_line(
     client: &InstanceClient,
     address: &str,
     lane: &Lane,
     self_pubkey: &str,
-    access: &AccessConfig,
+    follows: &FollowState,
     beyond: bool,
     pending: &tokio::sync::Mutex<Vec<WatchEvent>>,
     metrics: &SaidMetrics,
@@ -266,7 +269,7 @@ async fn handle_line(
     let Some(event) = parse_watch_line(&line) else {
         return;
     };
-    if crate::admission::admit(&event, self_pubkey, access).is_none() {
+    if follows.admit(&event, self_pubkey).is_none() {
         tracing::debug!(id = %event.id, "event dropped by gateway admission");
         return;
     }
@@ -299,7 +302,7 @@ async fn handle_line(
         address,
         lane,
         self_pubkey,
-        access,
+        follows,
         beyond,
         &event,
         None,
@@ -377,7 +380,7 @@ async fn flush_bundle(
     address: &str,
     lane: &Lane,
     self_pubkey: &str,
-    access: &AccessConfig,
+    follows: &FollowState,
     beyond: bool,
     pending: &tokio::sync::Mutex<Vec<WatchEvent>>,
     metrics: &SaidMetrics,
@@ -442,7 +445,7 @@ async fn flush_bundle(
             address,
             lane,
             self_pubkey,
-            access,
+            follows,
             beyond,
             event,
             Some(&place),
@@ -466,13 +469,13 @@ async fn send_mapped(
     address: &str,
     lane: &Lane,
     self_pubkey: &str,
-    access: &AccessConfig,
+    follows: &FollowState,
     beyond: bool,
     event: &WatchEvent,
     bundle: Option<&BundlePlace>,
     metrics: &SaidMetrics,
 ) -> bool {
-    let Some(caller) = crate::admission::admit(event, self_pubkey, access) else {
+    let Some(caller) = follows.admit(event, self_pubkey) else {
         tracing::debug!(id = %event.id, "said dropped by gateway admission");
         return true;
     };
@@ -497,7 +500,7 @@ async fn send_mapped(
             address,
             &mapped.origin,
             &mapped.author_id,
-            None,
+            follows.author_label(event).as_deref(),
             &context,
             &mapped.text,
             &mapped.attachments,

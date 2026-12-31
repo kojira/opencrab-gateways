@@ -3,25 +3,24 @@
 //! 車線は「bind されている間だけ」動く。watch の設定が変わったら**watch 車線だけ**を作り直し、
 //! say consumer とフォロー反映は動かし続ける（車線の再起動で say の取りこぼしを作らない）。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::Notify;
 
 use crate::config::{
-    mention_lane_filter, watches_beyond_self, AccessConfig, InstanceConfig, WatchFilter,
-    DEFAULT_BUNDLE_MAX_ITEMS,
+    mention_lane_filter, watches_beyond_self, InstanceConfig, WatchFilter, DEFAULT_BUNDLE_MAX_ITEMS,
 };
-use crate::follows::SharedAccess;
+use crate::follows::FollowState;
 use crate::harness::HarnessOverrides;
 use crate::map::{Lane, LaneKind, WatchEvent};
 use crate::watch::{run_fake_watch_once, run_watch_loop, RESUBSCRIBE};
 use crate::watch_store::{WatchRegistry, WatchSetting};
 
 use super::{
-    flush_bundle, handle_line, snapshot, spawn_say_consumer, wait_until_connected,
-    wait_until_disconnected, InstanceClient, SaidMetrics, SeenEvents,
+    flush_bundle, handle_line, spawn_say_consumer, wait_until_connected, wait_until_disconnected,
+    InstanceClient, SaidMetrics, SeenEvents,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -29,6 +28,7 @@ pub(crate) fn supervise_lanes(
     client: Arc<InstanceClient>,
     address: String,
     cfg: InstanceConfig,
+    follows: Arc<FollowState>,
     watches: Arc<WatchRegistry>,
     secret: Option<Arc<String>>,
     nostaro_bin: PathBuf,
@@ -38,25 +38,11 @@ pub(crate) fn supervise_lanes(
     seen: Arc<SeenEvents>,
     overrides: HarnessOverrides,
 ) {
-    // admission が読む access。store 由来の固定分にフォローリスト（kind:3）を定期反映する。
-    let base_access = cfg.access.clone();
-    let access: SharedAccess = Arc::new(std::sync::RwLock::new(base_access.clone()));
     tokio::spawn(async move {
         loop {
             wait_until_connected(&client).await;
             tracing::info!(address = %address, "core connected; starting watch");
             let cancel = Arc::new(Notify::new());
-            if overrides.fake_watch.is_none() {
-                start_follow_refresher(
-                    &access,
-                    &base_access,
-                    &nostaro_bin,
-                    &post_config,
-                    secret.clone(),
-                    &cfg.self_pubkey,
-                    &following_out,
-                );
-            }
             // core からの say（返信本文）を消費して nostaro post で publish する consumer。
             // watch の変更では作り直さない（車線の再起動で say の取りこぼしを作らない）。
             let mut side_handles = vec![spawn_say_consumer(
@@ -68,6 +54,19 @@ pub(crate) fn supervise_lanes(
                 metrics.clone(),
                 overrides.dry_run,
             )];
+            if overrides.fake_watch.is_none() {
+                // store 由来の固定 access にフォローリスト（kind:3）を定期反映する。
+                // 切断で止める: 取得が 2 本あると、古い方の結果が後から上書きしうる。
+                side_handles.push(crate::follows::spawn_refresher(
+                    follows.clone(),
+                    cfg.access.clone(),
+                    nostaro_bin.clone(),
+                    post_config.clone(),
+                    secret.clone(),
+                    cfg.self_pubkey.clone(),
+                    following_out.clone(),
+                ));
+            }
             // D-1092: watch の設定が変わったら、その車線だけ作り直す。say consumer と
             // フォロー反映はそのまま動かし続ける。
             let mut bound = true;
@@ -83,7 +82,7 @@ pub(crate) fn supervise_lanes(
                     seen.clone(),
                     cancel.clone(),
                     overrides.fake_watch.clone(),
-                    access.clone(),
+                    follows.clone(),
                 );
                 let reloaded = tokio::select! {
                     () = wait_until_disconnected(&client) => {
@@ -109,27 +108,6 @@ pub(crate) fn supervise_lanes(
             }
         }
     });
-}
-
-#[allow(clippy::too_many_arguments)]
-fn start_follow_refresher(
-    access: &SharedAccess,
-    base_access: &AccessConfig,
-    nostaro_bin: &Path,
-    post_config: &Path,
-    secret: Option<Arc<String>>,
-    self_pubkey: &str,
-    following_out: &Path,
-) {
-    tokio::spawn(crate::follows::spawn_refresher(
-        access.clone(),
-        base_access.clone(),
-        nostaro_bin.to_path_buf(),
-        post_config.to_path_buf(),
-        secret,
-        self_pubkey.to_string(),
-        following_out.to_path_buf(),
-    ));
 }
 
 pub(crate) struct LaneSpawn {
@@ -168,7 +146,7 @@ fn start_lanes(
     seen: Arc<SeenEvents>,
     cancel: Arc<Notify>,
     fake_watch: Option<PathBuf>,
-    access: SharedAccess,
+    follows: Arc<FollowState>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     plan_lane_spawns(&cfg, &watches)
         .into_iter()
@@ -180,7 +158,7 @@ fn start_lanes(
                 cfg.relays.clone(),
                 planned.filter,
                 cfg.self_pubkey.clone(),
-                access.clone(),
+                follows.clone(),
                 planned.flush,
                 secret.clone(),
                 nostaro_bin.clone(),
@@ -201,7 +179,7 @@ fn spawn_lane(
     relays: Vec<String>,
     filter: WatchFilter,
     self_pubkey: String,
-    access: SharedAccess,
+    follows: Arc<FollowState>,
     flush_spec: Option<(i64, usize)>,
     secret: Option<Arc<String>>,
     nostaro_bin: PathBuf,
@@ -231,7 +209,7 @@ fn spawn_lane(
             let self_pubkey = self_pubkey.clone();
             let metrics = metrics.clone();
             let seen = seen.clone();
-            let access = access.clone();
+            let follows = follows.clone();
             move |line: String| {
                 let pending = pending.clone();
                 let client = client.clone();
@@ -240,14 +218,14 @@ fn spawn_lane(
                 let self_pubkey = self_pubkey.clone();
                 let metrics = metrics.clone();
                 let seen = seen.clone();
-                let access = snapshot(&access);
+                let follows = follows.clone();
                 tokio::spawn(async move {
                     handle_line(
                         &client,
                         &address,
                         &lane,
                         &self_pubkey,
-                        &access,
+                        &follows,
                         beyond,
                         &pending,
                         &metrics,
@@ -283,7 +261,7 @@ fn spawn_lane(
                     &address,
                     &lane,
                     &self_pubkey,
-                    &snapshot(&access),
+                    &follows,
                     beyond,
                     &pending,
                     &metrics,

@@ -34,7 +34,7 @@ pub(crate) const READ_OPERATIONS: &[&str] = &[
 ];
 
 /// 読む op の説明に共通する、結果の形と大きさ。
-const READ_SIZE: &str = "結果は同じターンで返る。投稿ごとに 作者（表示名と npub）・時刻(UTC)・返信/リポスト/リアクション数・本文（150字で切る）・画像の https URL・note1… の id を返し、結果の images に全画像の URL を並べる（view_image の url に渡すと画像を見られる）。id は reply / reaction / repost の event に、npub は read_author_notes の user にそのまま渡せる。1 回の結果がおよそ 2,500 トークンを超えると、本文は会話に入らずファイルに保存され、その場所だけが返る（ws_read で読める）。既定の limit は収まる目安。続きは結果の next_cursor を cursor に渡して読む。";
+const READ_SIZE: &str = "結果は同じターンで返る。投稿ごとに 作者（自分が付けた petname、無ければ表示名、と npub）・時刻(UTC)・返信/リポスト/リアクション数・本文（150字で切る）・画像の https URL・note1… の id を返し、結果の images に全画像の URL を並べる（view_image の url に渡すと画像を見られる）。id は reply / reaction / repost の event に、npub は read_author_notes の user にそのまま渡せる。1 回の結果がおよそ 2,500 トークンを超えると、本文は会話に入らずファイルに保存され、その場所だけが返る（ws_read で読める）。既定の limit は収まる目安。続きは結果の next_cursor を cursor に渡して読む。";
 
 fn decl(name: &str, description: String, input: Value, sharing: &str) -> Value {
     json!({
@@ -91,7 +91,7 @@ pub(crate) fn read_declarations() -> Vec<Value> {
         ),
         decl(
             "resolve",
-            "投稿かユーザーの詳細を取得する（会話で省略された全文や、投稿の画像・返信先・引用先、相手のプロフィールを確かめる）。ref に会話の e番号か u番号、note1… / nevent1… / npub… / nprofile…（nostr: 付きでも可）、または 64桁hex。結果は同じターンで返る。投稿なら: 作者・時刻(UTC)・返信/リポスト/リアクション数・本文（全文）・画像の https URL（images。view_image の url に渡すとその画像を見られる）・返信先(reply_parent)とスレッドの最初(reply_root)と引用先(quotes)の note1… の id、それらの投稿の中身(referenced)。ユーザーなら: npub とプロフィール(kind:0)の各項目（name、display_name、about、picture、nip05 など）。id は reply / reaction / repost の event にそのまま渡せる。".to_string(),
+            "投稿かユーザーの詳細を取得する（会話で省略された全文や、投稿の画像・返信先・引用先、相手のプロフィールを確かめる）。ref に会話の e番号か u番号、note1… / nevent1… / npub… / nprofile…（nostr: 付きでも可）、または 64桁hex。結果は同じターンで返る。投稿なら: 作者・時刻(UTC)・返信/リポスト/リアクション数・本文（全文）・画像の https URL（images。view_image の url に渡すとその画像を見られる）・返信先(reply_parent)とスレッドの最初(reply_root)と引用先(quotes)の note1… の id、それらの投稿の中身(referenced)。ユーザーなら: npub、自分が付けた petname（あれば）、プロフィール(kind:0)の各項目（name、display_name、about、picture、nip05 など）。id は reply / reaction / repost の event にそのまま渡せる。".to_string(),
             json!({"type": "object", "required": ["ref"], "properties": {
                 "ref": ref_prop("投稿かユーザー（e番号、u番号、note1…、nevent1…、npub…、nprofile…、64桁hex）"),
             }}),
@@ -269,7 +269,7 @@ impl NostrInvokeHandler {
         serde_json::from_str(&raw.ok()?).ok()
     }
 
-    fn read_out_path(&self) -> PathBuf {
+    pub(super) fn read_out_path(&self) -> PathBuf {
         self.config_path
             .parent()
             .map(PathBuf::from)

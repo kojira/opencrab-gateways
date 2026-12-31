@@ -421,3 +421,38 @@ async fn set_config_stores_keeps_and_clears_search_relays() {
     );
     assert!(stored(&f).get("search_relays").is_none());
 }
+
+#[tokio::test]
+async fn set_config_stores_keeps_and_clears_author_name_max_chars() {
+    let f = fixture(PathBuf::from("/nonexistent")).await;
+    let stored = |f: &Fixture| -> Value {
+        let row = f.store.lock().unwrap().get(ID).unwrap().unwrap();
+        let raw = crate::config::decode_config_b64(&row.config_b64).unwrap();
+        serde_json::from_slice::<Value>(&raw).unwrap()["author_name_max_chars"].clone()
+    };
+    let set = |max_chars: Value| {
+        let mut settings = json!({"relays": ["wss://new.example"], "name": "crab"});
+        if !max_chars.is_null() {
+            settings["author_name_max_chars"] = max_chars;
+        }
+        op("set_config", json!({ "settings": settings }))
+    };
+    let shown = call(&f.socket, op("get", json!({}))).await;
+    assert_eq!(shown["result"]["settings"]["author_name_max_chars"], 30);
+
+    assert_eq!(call(&f.socket, set(json!(12))).await["ok"], json!(true));
+    assert_eq!(stored(&f), 12);
+    let shown = call(&f.socket, op("get", json!({}))).await;
+    assert_eq!(shown["result"]["settings"]["author_name_max_chars"], 12);
+    for bad in [json!(0), json!(101), json!(-1), json!("12")] {
+        let reply = call(&f.socket, set(bad)).await;
+        assert_eq!(reply["ok"], json!(false), "{reply}");
+        assert_eq!(stored(&f), 12, "rejected settings must not be stored");
+    }
+    // An edit without the field (an older page) keeps the stored value.
+    assert_eq!(call(&f.socket, set(Value::Null)).await["ok"], json!(true));
+    assert_eq!(stored(&f), 12);
+    // The default is not written.
+    assert_eq!(call(&f.socket, set(json!(30))).await["ok"], json!(true));
+    assert!(stored(&f).is_null());
+}

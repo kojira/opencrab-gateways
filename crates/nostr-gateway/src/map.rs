@@ -21,6 +21,16 @@ pub struct WatchEvent {
     /// NIP-28 パブリックチャット（kind:42）の部屋。nostaro watch が kind:42 にだけ付ける。
     #[serde(default)]
     pub channel: Option<WatchChannel>,
+    /// 作者が kind:0 で名乗る名前。文字列でなければ無いものとする（名前のせいで発言を落とさない）。
+    #[serde(default, deserialize_with = "string_or_none")]
+    pub author_name: Option<String>,
+}
+
+fn string_or_none<'de, D: serde::Deserializer<'de>>(raw: D) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(raw)? {
+        serde_json::Value::String(text) => Some(text),
+        _ => None,
+    })
 }
 
 /// kind:42 が投稿された部屋。`name` は部屋の作成イベントが取れなかったとき無い。
@@ -403,6 +413,7 @@ mod tests {
             content: "hello".into(),
             tags,
             channel: None,
+            author_name: None,
         }
     }
 

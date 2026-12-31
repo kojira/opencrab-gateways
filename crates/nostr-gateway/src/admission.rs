@@ -53,6 +53,7 @@ mod tests {
             content: "hello".into(),
             tags: vec![],
             channel: None,
+            author_name: None,
         }
     }
 

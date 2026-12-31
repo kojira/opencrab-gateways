@@ -199,7 +199,8 @@ pub(crate) fn bulk_argv(operation: &str, file: &Path, mode: FollowMode) -> Vec<S
 
 /// 一括指定を適用するための一時ファイル。0600 で作り、drop で消す。
 ///
-/// 中身は 1 行 1 公開鍵（hex）。`nostaro --from-file` はこの形をそのまま読む。
+/// follow / unfollow の中身は 1 行 1 公開鍵（hex）、petname は JSON。どちらも nostaro の
+/// `--from-file` がそのまま読む形。
 pub(crate) struct TargetFile {
     path: PathBuf,
 }
@@ -212,6 +213,10 @@ impl TargetFile {
             body.push_str(&target.hex);
             body.push('\n');
         }
+        Self::write_text(&body)
+    }
+
+    pub(crate) fn write_text(body: &str) -> std::io::Result<Self> {
         let path = unique_path();
         let mut file = std::fs::OpenOptions::new()
             .write(true)

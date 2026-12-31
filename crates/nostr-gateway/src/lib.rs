@@ -4,6 +4,7 @@ pub mod admin;
 mod admin_settings;
 pub mod admission;
 mod attachments;
+mod author_name;
 pub mod config;
 pub mod daemon;
 pub mod dedup;

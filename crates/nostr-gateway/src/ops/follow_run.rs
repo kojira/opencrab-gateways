@@ -78,6 +78,7 @@ impl NostrInvokeHandler {
         };
         if !crate::follow_targets::has_users_array(payload) {
             let argv = crate::follow_targets::invocation_argv(operation, &targets[0].hex);
+            let _turn = self.contact_list.lock().await;
             return run_to_outcome(self.edit_contact_list(&argv).await.outcome);
         }
         let file = match crate::follow_targets::TargetFile::write(&targets) {
@@ -89,6 +90,7 @@ impl NostrInvokeHandler {
             }
         };
         let argv = crate::follow_targets::bulk_argv(operation, file.path(), mode);
+        let _turn = self.contact_list.lock().await;
         let run = self.edit_contact_list(&argv).await;
         if !matches!(run.outcome, Run::Ok(_)) {
             tracing::warn!(
@@ -101,10 +103,10 @@ impl NostrInvokeHandler {
         run_to_bulk_outcome(operation, mode, &targets, run)
     }
 
-    /// kind:3 を読んで書き直す nostaro を 1 つずつ実行する（D-1201）。順番待ちは時間切れに
-    /// 含めない。公開したかもしれなければ、フォローリストの取り直しを頼む（返事は待たせない）。
+    /// kind:3 を読んで書き直す nostaro を起こす（D-1201）。呼ぶ側は `contact_list` を取ってから
+    /// 呼ぶ（順番待ちは時間切れに含めない）。公開したかもしれなければ、フォローリストの取り直しを
+    /// 頼む（返事は待たせない）。
     pub(super) async fn edit_contact_list(&self, argv: &[String]) -> BatchRun {
-        let _turn = self.contact_list.lock().await;
         let run = self.run_capturing(argv, true).await;
         if !matches!(run.outcome, Run::Rejected) {
             if let Some(follows) = &self.follows {

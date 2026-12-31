@@ -82,7 +82,7 @@ pub fn spawn_instance(
         )
     })?;
     // DI 能力宣言（§9.2）と invoke handler を hello に載せて接続する。invoke は nostaro CLI 実行へ
-    // 写す（reply/reaction/repost/follow/unfollow/kind0/upload と読む op）。秘密鍵は env 注入のみ。
+    // 写す（reply/reaction/repost/follow/unfollow/petname/kind0/upload と読む op）。秘密鍵は env 注入のみ。
     // Nostr は単一契約: 本文だけなら通常配送し、指定投稿への操作が必要な時だけ tool を使う。
     let (operations, runtime_capabilities) = runtime_contract(
         attachment_outbox_root

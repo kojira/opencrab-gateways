@@ -269,7 +269,7 @@ impl NostrInvokeHandler {
         serde_json::from_str(&raw.ok()?).ok()
     }
 
-    fn read_out_path(&self) -> PathBuf {
+    pub(super) fn read_out_path(&self) -> PathBuf {
         self.config_path
             .parent()
             .map(PathBuf::from)

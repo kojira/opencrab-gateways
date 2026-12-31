@@ -1,6 +1,6 @@
 //! Nostr gateway の DI 能力宣言と invoke handler。
 //!
-//! hello に載せる能力宣言（reply/reaction/repost/say/follow/unfollow/kind0/upload と、読む op
+//! hello に載せる能力宣言（reply/reaction/repost/say/follow/unfollow/petname/kind0/upload と、読む op
 //! resolve/read_author_notes/read_timeline/read_thread/search_notes）と、core からの invoke を nostaro
 //! CLI 実行へ写す handler。短縮参照(uN/eN/cN)は core が解決済みで payload に入る: `event` は発端
 //! origin（`nostr:event:v1:...`）、`user`/`ref` は pubkey か origin。note1 / nevent1 / npub / nprofile /
@@ -82,6 +82,12 @@ pub fn operation_declarations_with_files(enabled: bool) -> Value {
                 "about": str_prop("自己紹介"),
                 "picture": str_prop("アイコン画像URL")
             }}),
+            conv("not_exposed", "agent_bound"),
+        ),
+        decl(
+            "petname",
+            petname::DESCRIPTION,
+            petname::input_schema(),
             conv("not_exposed", "agent_bound"),
         ),
         decl(
@@ -196,6 +202,7 @@ pub fn operation_declarations_with_files(enabled: bool) -> Value {
 }
 
 mod follow_run;
+mod petname;
 mod read;
 mod watch_ops;
 
@@ -465,6 +472,9 @@ impl InvokeHandler for NostrInvokeHandler {
         if matches!(operation, "follow" | "unfollow") {
             return self.follow_or_unfollow(operation, payload).await;
         }
+        if operation == "petname" {
+            return self.set_petnames(payload).await;
+        }
         // D-1118: 読む op（副作用なし・結果は同じターンで返る）。
         if read::READ_OPERATIONS.contains(&operation) {
             return self.read_operation(operation, payload).await;
@@ -599,7 +609,7 @@ mod tests {
     fn declarations_are_sorted_and_complete() {
         let decls = operation_declarations();
         let arr = decls.as_array().unwrap();
-        assert_eq!(arr.len(), 16);
+        assert_eq!(arr.len(), 17);
         let names: Vec<&str> = arr.iter().map(|d| d["name"].as_str().unwrap()).collect();
         let mut sorted = names.clone();
         sorted.sort();
@@ -609,6 +619,7 @@ mod tests {
             vec![
                 "follow",
                 "kind0",
+                "petname",
                 "reaction",
                 "read_author_notes",
                 "read_thread",

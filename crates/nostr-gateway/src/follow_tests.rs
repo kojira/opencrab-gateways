@@ -407,17 +407,21 @@ async fn contact_list_edits_run_one_at_a_time() {
         json!({"user": "22".repeat(32)}),
         json!({"users": ["33".repeat(32)]}),
     );
-    let (a, b, c) = tokio::join!(
+    let petname = json!({"user": "22".repeat(32), "name": "alice"});
+    let (a, b, c, d) = tokio::join!(
         handler.handle("c1", "b1", "follow", &one),
         handler.handle("c2", "b1", "unfollow", &many),
         handler.handle("c3", "b1", "follow", &many),
+        handler.handle("c4", "b1", "petname", &petname),
     );
+    // この偽 nostaro は結果 JSON を書かない。
+    assert!(matches!(d, InvokeOutcome::Indeterminate));
     for out in [a, b, c] {
         assert!(matches!(out, InvokeOutcome::Ok(_)));
     }
     assert_eq!(
         std::fs::read_to_string(&log).unwrap(),
-        "start\nend\n".repeat(3)
+        "start\nend\n".repeat(4)
     );
 }
 
